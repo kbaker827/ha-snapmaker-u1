@@ -24,7 +24,6 @@ from homeassistant.util import dt as dt_util
 
 from .coordinator import SnapmakerDataUpdateCoordinator
 
-
 # ---------------------------------------------------------------------------
 # Sensor descriptions
 # ---------------------------------------------------------------------------
@@ -137,7 +136,7 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         device_class=SensorDeviceClass.TIMESTAMP,
         icon="mdi:clock-end",
         value_fn=lambda self: (
-            dt_util.utcnow()
+            dt_util.utcnow().replace(microsecond=0)
             + timedelta(seconds=self.coordinator.data.time_remaining)
             if self.coordinator.data.time_remaining is not None
             else None

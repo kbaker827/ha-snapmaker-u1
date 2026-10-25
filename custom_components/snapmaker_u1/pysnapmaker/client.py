@@ -1,10 +1,12 @@
 """Async Moonraker API client for the Snapmaker U1."""
+
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any, Callable, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -40,10 +42,10 @@ from .const import (
 )
 from .models import (
     ChamberHeaterData,
-    FilamentSlot,
     ExtruderData,
     FanData,
     FilamentSensor,
+    FilamentSlot,
     GcodeMove,
     HeaterBedData,
     IdleTimeout,
@@ -101,10 +103,12 @@ class SnapmakerClient:
         port: int = 80,
         api_key: Optional[str] = None,
         session: Optional[aiohttp.ClientSession] = None,
+        refresh_interval: int = 0,
     ) -> None:
         self.host = host
         self.port = port
         self.api_key = api_key
+        self.refresh_interval = refresh_interval
 
         self._session = session
         self._own_session = session is None
@@ -135,6 +139,9 @@ class SnapmakerClient:
         self._reconnect_delay = 5
         self._max_reconnect_delay = 60
         self._should_reconnect = True
+
+        # Timestamp of the last refresh update (monotonic time)
+        self._last_refresh: float = 0
 
     # ------------------------------------------------------------------
     # Properties
@@ -279,9 +286,7 @@ class SnapmakerClient:
             self._filament_sensor_keys = [
                 o for o in objects if _RE_FILAMENT_SENSOR.match(o)
             ]
-            self._temp_sensor_keys = [
-                o for o in objects if _RE_TEMP_SENSOR.match(o)
-            ]
+            self._temp_sensor_keys = [o for o in objects if _RE_TEMP_SENSOR.match(o)]
             self._chamber_heater_keys = [
                 o for o in objects if _RE_CHAMBER_HEATER.match(o)
             ]
@@ -501,6 +506,7 @@ class SnapmakerClient:
     async def _process_status(self, status: dict[str, Any]) -> None:
         """Parse a Moonraker status dict and update the data model."""
         changed = False
+        instant_change = False
 
         if "webhooks" in status:
             wh = status["webhooks"]
@@ -508,7 +514,7 @@ class SnapmakerClient:
                 self._data.klipper_state = wh["state"]
             if "state_message" in wh:
                 self._data.klipper_message = wh["state_message"]
-            changed = True
+            instant_change = True
 
         if "print_stats" in status:
             ps = status["print_stats"]
@@ -621,7 +627,7 @@ class SnapmakerClient:
                 self._data.work_light_on = any(
                     (value or 0) > 0 for channel in color_data for value in channel
                 )
-                changed = True
+                instant_change = True
 
         # Dynamic filament switch sensors
         for key in self._filament_sensor_keys:
@@ -634,7 +640,7 @@ class SnapmakerClient:
                     sensor.enabled = fs["enabled"]
                 if "filament_detected" in fs:
                     sensor.filament_detected = fs["filament_detected"]
-                changed = True
+                instant_change = True
 
         # Dynamic temperature sensors (chamber, MCU, etc.)
         for key in self._temp_sensor_keys:
@@ -667,6 +673,14 @@ class SnapmakerClient:
                 changed = True
 
         if changed:
+            if self.refresh_interval <= 0:
+                instant_change = True
+            else:
+                # Only update if the refresh interval has elapsed since the last update
+                if (time.monotonic() - self._last_refresh) >= self.refresh_interval:
+                    instant_change = True
+        if instant_change:
+            self._last_refresh = time.monotonic()
             await self._notify_callbacks()
 
     def _update_filament_slots(self, config: dict[str, Any]) -> None:
@@ -674,7 +688,11 @@ class SnapmakerClient:
 
         def known(value: Any) -> str | None:
             # Snapmaker writes the literal "NONE" for unknown values.
-            if not isinstance(value, str) or not value.strip() or value.upper() == "NONE":
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or value.upper() == "NONE"
+            ):
                 return None
             return value.strip()
 
@@ -683,7 +701,9 @@ class SnapmakerClient:
 
             def item(field_name: str):
                 values = config.get(field_name)
-                return values[i] if isinstance(values, list) and i < len(values) else ...
+                return (
+                    values[i] if isinstance(values, list) and i < len(values) else ...
+                )
 
             if (v := item("filament_vendor")) is not ...:
                 slot.vendor = known(v)
@@ -860,7 +880,9 @@ class SnapmakerClient:
             f"SET_LED LED=cavity_led RED={level} GREEN={level} BLUE={level} WHITE={level}"
         )
 
-    async def set_chamber_heater_temperature(self, heater_key: str, temp: float) -> None:
+    async def set_chamber_heater_temperature(
+        self, heater_key: str, temp: float
+    ) -> None:
         """Set a chamber heater target; 0 turns it off.
 
         ``heater_key`` is the Klipper object name, e.g. "heater_generic panda_breath".
@@ -868,13 +890,19 @@ class SnapmakerClient:
         raise ValueError here instead of being sent.
         """
         heater = self._data.chamber_heaters.get(heater_key)
-        if heater is not None and temp and not heater.min_temp <= temp <= heater.max_temp:
+        if (
+            heater is not None
+            and temp
+            and not heater.min_temp <= temp <= heater.max_temp
+        ):
             raise ValueError(
                 f"Target must be 0 (off) or between {heater.min_temp:g} and "
                 f"{heater.max_temp:g} °C"
             )
         name = heater_key.split(" ", 1)[-1]
-        await self.execute_gcode(f"SET_HEATER_TEMPERATURE HEATER={name} TARGET={temp:g}")
+        await self.execute_gcode(
+            f"SET_HEATER_TEMPERATURE HEATER={name} TARGET={temp:g}"
+        )
 
     async def set_chamber_filter(self, pin_key: str, on: bool) -> None:
         """Turn a chamber filter output_pin on or off (e.g. DragonBreath filter)."""
