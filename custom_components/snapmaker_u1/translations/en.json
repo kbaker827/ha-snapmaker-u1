@@ -78,6 +78,8 @@
       "time_remaining": { "name": "Time Remaining" },
       "print_eta": { "name": "Print ETA" },
       "filament_used": { "name": "Filament Used" },
+      "filament_total": { "name": "Total Filament" },
+      "estimated_time": { "name": "Estimated Print Time" },
       "filename": { "name": "Filename" },
       "bed_temperature": { "name": "Bed Temperature" },
       "bed_target": { "name": "Bed Target Temperature" },

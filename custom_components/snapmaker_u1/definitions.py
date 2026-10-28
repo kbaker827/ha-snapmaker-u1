@@ -136,8 +136,10 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         device_class=SensorDeviceClass.TIMESTAMP,
         icon="mdi:clock-end",
         value_fn=lambda self: (
-            dt_util.utcnow().replace(microsecond=0)
-            + timedelta(seconds=self.coordinator.data.time_remaining)
+            (
+                dt_util.utcnow()
+                + timedelta(seconds=self.coordinator.data.time_remaining)
+            ).replace(second=0, microsecond=0)
             if self.coordinator.data.time_remaining is not None
             else None
         ),
@@ -155,6 +157,35 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         ),
         available_fn=lambda self: self.coordinator.data.is_printing
         or self.coordinator.data.is_paused,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="filament_total",
+        translation_key="filament_total",
+        native_unit_of_measurement=UnitOfLength.MILLIMETERS,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:tape-measure",
+        value_fn=lambda self: (
+            round(self.coordinator.data.print_stats.filament_total, 1)
+            if self.coordinator.data.print_stats.filament_total is not None
+            else None
+        ),
+        available_fn=lambda self: self.coordinator.data.print_stats.filament_total
+        is not None,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="estimated_time",
+        translation_key="estimated_time",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:timer-sand-complete",
+        value_fn=lambda self: (
+            int(self.coordinator.data.print_stats.estimated_time)
+            if self.coordinator.data.print_stats.estimated_time is not None
+            else None
+        ),
+        available_fn=lambda self: self.coordinator.data.print_stats.estimated_time
+        is not None,
     ),
     SnapmakerSensorEntityDescription(
         key="filename",

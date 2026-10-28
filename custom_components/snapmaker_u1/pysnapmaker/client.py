@@ -17,6 +17,7 @@ from .const import (
     CAMERA_STREAM_PATH,
     ENDPOINT_EMERGENCY_STOP,
     ENDPOINT_FILES_LIST,
+    ENDPOINT_FILES_METADATA,
     ENDPOINT_GCODE_SCRIPT,
     ENDPOINT_PRINT_CANCEL,
     ENDPOINT_PRINT_PAUSE,
@@ -115,6 +116,7 @@ class SnapmakerClient:
 
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
         self._ws_task: Optional[asyncio.Task] = None
+        self._metadata_tasks: set[asyncio.Task[None]] = set()
         self._request_id = 0
         self._pending_requests: dict[int, asyncio.Future] = {}
 
@@ -271,6 +273,11 @@ class SnapmakerClient:
                 await self._ws_task
             except asyncio.CancelledError:
                 pass
+        for task in self._metadata_tasks:
+            task.cancel()
+        if self._metadata_tasks:
+            await asyncio.gather(*self._metadata_tasks, return_exceptions=True)
+            self._metadata_tasks.clear()
         if self._own_session and self._session and not self._session.closed:
             await self._session.close()
 
@@ -518,10 +525,23 @@ class SnapmakerClient:
 
         if "print_stats" in status:
             ps = status["print_stats"]
+            # _LOGGER.warning("XXX Processing stats: %s", status)
+            # _LOGGER.warning("XXX Processing print_stats: %s", ps)
+            # _LOGGER.warning("XXX Current filename: %s", self._data.print_stats.filename)
             if "state" in ps:
                 self._data.print_stats.state = ps["state"]
             if "filename" in ps:
-                self._data.print_stats.filename = ps.get("filename") or ""
+                filename = ps.get("filename") or ""
+                self._data.print_stats.filename = filename
+                self._data.print_stats.filament_total = None
+                self._data.print_stats.estimated_time = None
+                if filename:
+                    # Even if the file name is the same, still refresh the metadata as
+                    # it may have been updated externally
+                    task = asyncio.create_task(self._fetch_file_metadata(filename))
+                    self._metadata_tasks.add(task)
+                    task.add_done_callback(self._metadata_tasks.discard)
+
             if "total_duration" in ps:
                 self._data.print_stats.total_duration = ps["total_duration"]
             if "print_duration" in ps:
@@ -776,6 +796,33 @@ class SnapmakerClient:
                 self._data.printer_name = hostname
         except Exception as exc:
             _LOGGER.debug("Could not fetch printer info: %s", exc)
+
+    async def _fetch_file_metadata(self, filename: str) -> None:
+        """Fetch a file's metadata without blocking status processing."""
+        try:
+            _LOGGER.debug("Fetching metadata for file: %s", filename)
+            data = await self._get(
+                ENDPOINT_FILES_METADATA, params={"filename": filename}
+            )
+            if filename != self._data.print_stats.filename:
+                return
+            result = data.get("result", {})
+
+            filament_total = result.get("filament_total")
+            if filament_total is not None:
+                self._data.print_stats.filament_total = float(filament_total)
+
+            estimated_time = result.get("estimated_time")
+            if estimated_time is not None:
+                self._data.print_stats.estimated_time = float(estimated_time)
+
+            await self._notify_callbacks()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _LOGGER.debug(
+                "Could not fetch metadata for G-code file %s: %s", filename, exc
+            )
 
     async def _fetch_printer_state(self) -> None:
         """Fetch current printer state via HTTP (used for init and fallback)."""

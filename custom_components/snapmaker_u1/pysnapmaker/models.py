@@ -1,10 +1,14 @@
 """Data models for the Snapmaker U1 (Moonraker/Klipper) printer."""
+
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from typing import Optional
 
 from .const import KLIPPER_STARTUP, STATE_STANDBY
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -47,9 +51,9 @@ class FilamentSlot:
     """
 
     vendor: str | None = None
-    material: str | None = None      # e.g. "PLA"
-    sub_type: str | None = None      # e.g. "Basic", "Matte"
-    color: str | None = None         # "#RRGGBB"
+    material: str | None = None  # e.g. "PLA"
+    sub_type: str | None = None  # e.g. "Basic", "Matte"
+    color: str | None = None  # "#RRGGBB"
     alpha: int = 255
     loaded: bool = False
     official: bool = False
@@ -72,6 +76,8 @@ class PrintStats:
     filament_used: float = 0.0
     current_layer: int = 0
     total_layer: int = 0
+    filament_total: float | None = None
+    estimated_time: float | None = None
 
 
 @dataclass
@@ -114,7 +120,7 @@ class IdleTimeout:
 class GcodeMove:
     """Live G-code motion state (includes override factors)."""
 
-    speed_factor: float = 1.0    # M220: 1.0 = 100 %
+    speed_factor: float = 1.0  # M220: 1.0 = 100 %
     extrude_factor: float = 1.0  # M221: 1.0 = 100 %
 
 
@@ -123,7 +129,7 @@ class FilamentSensor:
     """State of a single filament runout sensor."""
 
     enabled: bool = True
-    filament_detected: bool = True   # True = filament present
+    filament_detected: bool = True  # True = filament present
 
 
 @dataclass
@@ -205,14 +211,29 @@ class SnapmakerPrinterData:
         """Estimated seconds remaining, or None when not calculable."""
         if not self.is_printing:
             return None
-        progress = self.virtual_sdcard.progress
-        elapsed = self.print_stats.print_duration
-        if progress <= 0 or elapsed <= 0:
-            return None
-        if progress >= 1.0:
-            return 0
-        total_estimated = elapsed / progress
-        return max(0, int(total_estimated - elapsed))
+        if (
+            self.print_stats.estimated_time
+            and self.print_stats.filament_total
+            and self.print_stats.filament_used is not None
+        ):
+            # Use the G-Code estimated time and filament total to estimate remaining time.
+            total_estimated = self.print_stats.estimated_time
+            pcg = self.print_stats.filament_used / self.print_stats.filament_total
+            if pcg < 0:
+                return None
+            if pcg > 1.0:
+                return 0
+            return max(0, int(total_estimated * (1.0 - pcg)))
+        else:
+            # Fall back time remaining
+            progress = self.virtual_sdcard.progress
+            elapsed = self.print_stats.print_duration
+            if progress <= 0 or elapsed <= 0:
+                return None
+            if progress >= 1.0:
+                return 0
+            total_estimated = elapsed / progress
+            return max(0, int(total_estimated - elapsed))
 
     @property
     def speed_factor_pct(self) -> int:
