@@ -60,6 +60,10 @@ RTSP_PORT_USB = 8555
 # Camera
 CAMERA_STREAM_PATH = "/webcam/stream.mjpg"
 CAMERA_SNAPSHOT_PATH = "/webcam/snapshot.jpg"
+# Stock firmware has no /webcam/ stream. After camera.start_monitor (WebSocket
+# only), the printer writes a fresh frame here about once a second for a while.
+CAMERA_MONITOR_PATH = "/server/files/camera/monitor.jpg"
+WS_METHOD_CAMERA_START_MONITOR = "camera.start_monitor"
 
 # Printer objects to subscribe/query
 # None value means subscribe to all fields for that object

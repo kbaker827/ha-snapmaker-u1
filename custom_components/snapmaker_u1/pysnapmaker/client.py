@@ -46,6 +46,7 @@ from .const import (
     RTSP_PORT_INTERNAL,
     RTSP_PORT_USB,
     WS_ENDPOINT,
+    WS_METHOD_CAMERA_START_MONITOR,
     WS_METHOD_SUBSCRIBE,
     WS_NOTIFY_ACTIVE_SPOOL_SET,
     WS_NOTIFY_FILELIST_CHANGED,
@@ -1599,6 +1600,28 @@ class SnapmakerClient:
         if not (0 <= tool_index <= 3):
             raise ValueError(f"Tool index must be 0–3, got {tool_index}")
         await self.execute_gcode(f"T{tool_index}")
+
+    async def start_camera_monitor(self) -> None:
+        """Ask the stock firmware to write camera frames to monitor.jpg.
+
+        This is what the Snapmaker app does. Moonraker only accepts
+        camera.start_monitor over the WebSocket; over HTTP it answers "Method
+        not found for transport HTTP". Raises ConnectionError when the
+        WebSocket is not connected.
+        """
+        ws = self._ws
+        if ws is None or ws.closed:
+            raise ConnectionError("WebSocket not connected")
+        await ws.send_str(
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "method": WS_METHOD_CAMERA_START_MONITOR,
+                    "params": {"domain": "lan", "interval": 0},
+                    "id": self._next_id(),
+                }
+            )
+        )
 
     async def start_print(self, filename: str) -> None:
         """Start printing the given G-code file from the virtual SD card."""
