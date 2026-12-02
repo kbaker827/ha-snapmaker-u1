@@ -21,7 +21,8 @@ async def test_start_camera_monitor_sends_jsonrpc_over_websocket():
     payload = json.loads(ws.send_str.await_args.args[0])
     assert payload["jsonrpc"] == "2.0"
     assert payload["method"] == "camera.start_monitor"
-    assert payload["params"] == {"domain": "lan", "interval": 0}
+    # Snapmaker's repeater needs its own req_id (it logs an error without one)
+    assert payload["params"] == {"domain": "lan", "interval": 0, "req_id": payload["id"]}
     assert isinstance(payload["id"], int)
 
 

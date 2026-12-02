@@ -25,6 +25,7 @@ from homeassistant.util import dt as dt_util
 
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .maintenance import (
+    FAN_SECONDS,
     FILAMENT_MM,
     HEATER_SECONDS,
     PART_FAN,
@@ -508,7 +509,7 @@ def _maintenance_value(part: str, name: str, digits: int = 0):
 
 
 def nozzle_maintenance_sensors(index: int) -> list[SnapmakerSensorEntityDescription]:
-    """Heater time and filament used for nozzle T<index>."""
+    """Heater time, filament used and part fan time for nozzle T<index>."""
     key = extruder_key(index)
     return [
         SnapmakerSensorEntityDescription(
@@ -533,6 +534,18 @@ def nozzle_maintenance_sensors(index: int) -> list[SnapmakerSensorEntityDescript
             state_class=SensorStateClass.TOTAL_INCREASING,
             entity_category=EntityCategory.DIAGNOSTIC,
             value_fn=_maintenance_value(key, FILAMENT_MM),
+            min_update_interval=_MAINTENANCE_WRITE_INTERVAL,
+        ),
+        SnapmakerSensorEntityDescription(
+            key=f"{key}_fan_run_time",
+            name=f"T{index} Part Fan Run Time",
+            icon="mdi:fan-clock",
+            device_class=SensorDeviceClass.DURATION,
+            native_unit_of_measurement=UnitOfTime.SECONDS,
+            suggested_unit_of_measurement=UnitOfTime.HOURS,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=_maintenance_value(key, FAN_SECONDS),
             min_update_interval=_MAINTENANCE_WRITE_INTERVAL,
         ),
     ]

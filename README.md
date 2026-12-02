@@ -23,6 +23,7 @@ shows your printer's real camera and values.</sub>
 - [Panda Breath / DragonBreath chamber heater](#panda-breath--dragonbreath-chamber-heater)
 - [Print history and maintenance](#print-history-and-maintenance)
 - [Firmware updates](#firmware-updates)
+- [Snapmaker firmware features](#snapmaker-firmware-features)
 - [Official Top Cover](#official-top-cover)
 - [BIQU PopStatus light bar](#biqu-popstatus-light-bar)
 - [BIQU PopKnomi status display](#biqu-popknomi-status-display)
@@ -76,9 +77,12 @@ No Snapmaker account or cloud connection is required. The integration does
 | Part Cooling Fan | Fan speed in % |
 | Print Speed / Flow Rate | Current speed and flow overrides in % |
 | Klipper State | `ready` / `startup` / `shutdown` / `error` |
+| Print Error / Activity | The printer's error message and what it's doing (e.g. `bed_leveling`, `auto_load`) ([details](#snapmaker-firmware-features)) |
+| T0–T3 Nozzle Diameter / Tool Changes / Feeder | Fitted nozzle size, the printer's own tool-change counter and the filament feeder state ([details](#snapmaker-firmware-features)) |
+| CPU Temperature / Free Storage / Last Job | The printer's computer and its print history ([details](#snapmaker-firmware-features)) |
 | Current Object / Last Timelapse | Object being printed and the newest timelapse video, if available ([details](#extended-firmware-extras)) |
 | Total Prints / Total Print Time / Total Filament Used / Longest Print | Lifetime totals from the printer's print history ([details](#print-history-and-maintenance)) |
-| T0–T3 Heater Time / T0–T3 Filament Total / Part Fan Run Time | Usage counters for maintenance reminders, counted by Home Assistant ([details](#print-history-and-maintenance)) |
+| T0–T3 Heater Time / T0–T3 Filament Total / T0–T3 Part Fan Run Time / Part Fan Run Time | Usage counters for maintenance reminders, counted by Home Assistant ([details](#print-history-and-maintenance)) |
 | Toolhead Position | X/Y/Z coordinates (with individual attributes). **Disabled by default**: it changes with every move, so enable it under the entity's settings if you need it (updated every 10 s) |
 
 ### Binary sensors
@@ -89,6 +93,7 @@ No Snapmaker account or cloud connection is required. The integration does
 | Paused | On while a print is paused |
 | Error | On when a Klipper/print error is active (message in attributes) |
 | Filament runout | One per filament sensor (the U1's `filament_motion_sensor e0…e3` and any `filament_switch_sensor`); on when filament is **not** detected |
+| T0–T3 Feeder Problem / Interrupted Print | A filament feeder error, and a print a power cut interrupted that can be resumed ([details](#snapmaker-firmware-features)) |
 | Panda Breath / DragonBreath Connected, Drying, Fault | Chamber heater link, Panda Breath filament drying and DragonBreath faults ([details](#panda-breath--dragonbreath-chamber-heater)) |
 | Printer connection (PopStatus / PopKnomi) | On while a BIQU accessory is connected to the printer ([PopStatus](#biqu-popstatus-light-bar), [PopKnomi](#biqu-popknomi-status-display)) |
 
@@ -100,6 +105,8 @@ No Snapmaker account or cloud connection is required. The integration does
 | Home All Axes | `G28` |
 | Home X / Y / Z | Home a single axis |
 | Restart Klipper | Restarts the Klipper process |
+| Reboot Printer | Reboots the printer's computer (not during a print, firmware upgrade, calibration or filament load) |
+| Resume Interrupted Print / Rescan T0–T3 Spool | Power-loss recovery and reading a spool's RFID tag again ([details](#snapmaker-firmware-features)) |
 | Reset Top Cover Filter | Resets the filter counter after fitting a new filter (Top Cover only) |
 | Reset T0–T3 Counters / Reset Part Fan Counter | Starts a part's usage counters again after a replacement ([details](#print-history-and-maintenance)) |
 | Panda Breath Start / Stop Drying, DragonBreath Reset Fault | Chamber heater drying and fault reset, if present ([details](#panda-breath--dragonbreath-chamber-heater)) |
@@ -109,12 +116,14 @@ No Snapmaker account or cloud connection is required. The integration does
 |---|---|
 | Bed Target Temperature | Set the bed temperature (0–120 °C) |
 | T0–T3 Target Temperature | Set each nozzle temperature (0–300 °C) |
-| Part Cooling Fan Speed | 0–100 % |
+| Part Cooling Fan Speed | 0–100 %, for the active toolhead's fan |
+| Cavity Fan | The U1's cavity fan, 0–100 % (`rpm` attribute) |
 | Print Speed Override / Flow Rate Override | `M220` / `M221` |
 | Panda Breath Target | Chamber heater target; `0` turns it off, otherwise between its min and max (e.g. 15–70 °C) |
 | Panda Breath Drying Temperature / Drying Time | Settings for the next filament drying cycle ([details](#filament-drying-panda-breath)) |
 | Print File | Pick a file from the printer and start printing it ([details](#starting-a-print)) |
-| Active Tool | Switch between T0–T3 |
+| Active Tool | Switch between T0–T3 (not while a print is running or paused) |
+| Print preferences / AI detection | Bed levelling, flow calibration, timelapse, auto refill, tangle detection and the camera's AI checks ([details](#snapmaker-firmware-features)) |
 | Work Light | The cavity light (reads its real state from the printer) |
 | Exclude Object / Active Spool / Timelapse | Skip an object mid-print, the active Spoolman spool, and timelapse recording, if available ([details](#extended-firmware-extras)) |
 | DragonBreath Filter | Chamber filter fan, if present |
@@ -286,6 +295,7 @@ Each nozzle gets a **T0–T3 Filament** sensor:
 | `vendor` | `Snapmaker` |
 | `loaded` | `true` when filament is in the nozzle |
 | `official` | `true` for a Snapmaker RFID spool |
+| `manufacturer`, `diameter`, `spool_weight`, `spool_length`, `drying_temperature`, `drying_time`, `nozzle_temperature_min` / `_max`, `bed_temperature`, `manufactured`, `sku` | From the spool's RFID tag, when the tag has them |
 
 It updates live when you load or change a spool. Example template:
 
@@ -297,6 +307,9 @@ Notes:
 - Third-party spools don't have a Snapmaker RFID tag, so their type and
   colour only appear after you set them on the printer's touchscreen.
 - Multi-colour (gradient) spools show their first colour.
+- The RFID values are passed on as the tag stores them. `diameter` is
+  assumed to be stored in hundredths of a millimetre (175 → 1.75); this
+  hasn't been checked against a real tag yet.
 
 ---
 
@@ -424,19 +437,22 @@ stock U1 firmware has.
 
 ### Maintenance counters
 
-The U1 doesn't keep usage statistics for its nozzles or fans, so Home
-Assistant counts them while it's running:
+The U1 doesn't keep usage statistics for its heaters or fans (it does count
+tool changes, see **T0–T3 Tool Changes**), so Home Assistant counts them
+while it's running:
 
 | Sensor | Counts |
 |---|---|
 | T0–T3 Heater Time | Time the nozzle's heater had a target temperature |
 | T0–T3 Filament Total | Filament pushed through that nozzle (the print's filament use while that tool was active) |
-| Part Fan Run Time | Time the part-cooling fan was running |
+| T0–T3 Part Fan Run Time | Time that toolhead's part-cooling fan ran. Klipper's part fan is the active toolhead's fan, so the time goes to the tool that was active |
+| Part Fan Run Time | Time any part-cooling fan was running |
 
 They're diagnostic sensors under the printer's device, saved across
 restarts, and only count while Home Assistant can see the printer (counting
 starts when you install 1.19.0). After replacing a nozzle or fan, press its
-**Reset T*n* Counters** / **Reset Part Fan Counter** button to start again.
+**Reset T*n* Counters** / **Reset Part Fan Counter** button to start again
+(**Reset T*n* Counters** also clears that toolhead's part fan time).
 Filament is put on the tool that was active when the printer reported it, so
 a few millimetres around a tool change can land on the wrong nozzle: fine for
 maintenance reminders, not for exact accounting.
@@ -473,6 +489,57 @@ release-notes link when Snapmaker gives one).
   printer answers differently, the latest version stays unknown. Turn on
   debug logging for `custom_components.snapmaker_u1` to see the answer, and
   please open an issue with it.
+
+## Snapmaker firmware features
+
+The U1's own firmware adds Klipper objects that stock Klipper doesn't have.
+The integration reads them when the printer reports them, so these entities
+only appear on a U1 (stock or Extended Firmware) that has them.
+
+> **Not yet tested on a printer.** The field names and commands come from
+> Snapmaker's published U1 Klipper and Moonraker source. Please open an issue
+> if one of these entities shows the wrong value.
+
+| Entity | What it shows or does |
+|---|---|
+| **Print Error** | The printer's error message (e.g. a toolhead or detection fault), Klipper's error text when there's no coded error, or `none`. `code`, `id`, `index` and `level` as attributes |
+| **Activity** | What the machine is doing: `idle`, `printing`, `bed_leveling`, `auto_load`, `flow_calibration` and so on, with the current step as the `action` attribute |
+| **T0–T3 Nozzle Diameter** | The nozzle size set for that toolhead |
+| **T0–T3 Tool Changes** | The printer's own count of tool changes, with `retries` and `errors` as attributes |
+| **T0–T3 Feeder** / **T0–T3 Feeder Problem** | The filament feeder's state (e.g. `load_finish`) with its action, error and auto-feed setting; the problem sensor turns on when the feeder reports an error |
+| **Interrupted Print** / **Resume Interrupted Print** | On when a power cut interrupted a print the printer can resume. The button (`SDCARD_PRINT_PL_RESTORE`) resumes it, and is only available while the printer is idle |
+| **Rescan T0–T3 Spool** | Reads the spool's RFID tag again (`FILAMENT_DT_UPDATE`) |
+| **Cavity Fan** | The cavity fan's speed (`SET_FAN_SPEED FAN=cavity_fan`) |
+| **CPU Temperature** | The printer computer's CPU temperature (updated at most once a minute) |
+| **Free Storage** | Free space for G-code files, with the `total` as an attribute |
+| **Last Job** | The newest job in the print history, with its `status` and `end_time` |
+| **Reboot Printer** | Reboots the printer's computer. Not available during a print, a firmware upgrade, a calibration or a filament load |
+
+### Print preferences
+
+Switches for what the printer does around a print it starts, the same
+options as on the touchscreen (`SET_PRINT_PREFERENCES`):
+
+| Switch | |
+|---|---|
+| Auto Bed Leveling, Flow Calibration, Vibration Compensation | Calibrations before a print |
+| Record Timelapse | The printer's own timelapse |
+| Auto Refill Filament / Refill Ignores Color | Continue from another spool of the same filament when one runs out |
+| Tangle Detection, with **Tangle Sensitivity** (`low` / `medium` / `high`) | Stop when the filament tangles |
+| Light Off After Print | Turn the cavity light off when a print ends |
+
+They apply to prints started from the touchscreen or from Home Assistant.
+A print started from the Snapmaker app or Orca sends its own choices.
+The printer won't change the calibration and timelapse switches during a
+print, so those are unavailable until it finishes.
+
+### AI detection
+
+The camera's checks (`DEFECT_DETECTION_CONFIG`): **AI Detection** (all
+checks on or off), **AI Spaghetti Detection**, **AI Plate Check** (is the
+plate clear before a print), **AI Residue Check**, and **AI Detection
+Sensitivity** (`low` / `high`). The nozzle check has no setting command, so
+it isn't offered.
 
 ## Official Top Cover
 
@@ -908,6 +975,7 @@ More examples elsewhere in this README:
 | Camera shows no image / "500: Internal Server Error" snapshot | The integration couldn't get an image from the printer. Open `http://<printer-ip>/webcam/` and `http://<printer-ip>/webcam/snapshot.jpg` in a browser (use the **printer's** IP). If neither shows the camera, the printer isn't exposing its camera over HTTP. The Snapmaker app can reach the camera through its own service, so seeing the feed there doesn't guarantee an HTTP endpoint exists. The [Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware) provides `/webcam/snapshot.jpg` and a live stream. Check the camera entity's `snapshot_url` / `stream_url` attributes and the Home Assistant log (it lists every URL tried) |
 | Dashboard card not in the card picker / "Custom element doesn't exist" | Update to 1.10.0 or later, **restart Home Assistant**, then hard-refresh the browser (Ctrl+Shift+R); in the mobile app, use **Reset frontend cache** in the Companion app settings. The integration adds `/snapmaker_u1_static/snapmaker-u1-card.js` to Settings → Dashboards → ⋮ → **Resources** for you (and updates an entry you added by hand). Add the card to a dashboard you created (Settings → Dashboards); newer Home Assistant versions generate the default *Overview* automatically. YAML-mode dashboards: add that URL under `lovelace: resources:` as a `module` |
 | Card shows no nozzle tiles | Update to 1.7.2 or later |
+| Active Tool: "Can't change tools while a print is running or paused" | Expected: switching tools mid-print would ruin it. Pause doesn't help; wait for the print to finish or cancel it |
 | Print File shows "Unavailable" | Update to 1.7.1 or later (older versions misread the printer's file list). It's also unavailable while the printer isn't ready or has no files in its storage |
 | PopStatus / PopKnomi entities `unavailable` | Check the device is powered and its address is still right: open `http://<address>` in a browser, and fix it with ⋮ → Reconfigure on its entry if needed. Give it a fixed IP in your router so it doesn't change. Short drops (e.g. while its web page is open) are ridden out: entities only go `unavailable` after a minute without a connection. If it keeps dropping, check its Wi-Fi signal and turn on debug logging for `custom_components.snapmaker_u1` to see why it closed |
 | Top Cover entities missing | Plug the cover in and update the printer to firmware 1.3.0 or later. The entities appear by themselves once the printer detects the cover |
@@ -949,6 +1017,15 @@ More examples elsewhere in this README:
   probing ports 8554/8555, Spoolman and timelapse via Moonraker's `spoolman` /
   `timelapse` components (`/server/info`), exclude object via Klipper's
   `exclude_object` object and `EXCLUDE_OBJECT`
+- **Snapmaker objects**: `machine_state_manager`, `defect_detection`,
+  `filament_detect`, `filament_feed left/right`, `fan_generic cavity_fan`,
+  the `exception` in `print_stats` and the print preferences in
+  `print_task_config`; CPU temperature from Moonraker's
+  `notify_proc_stat_update`, storage from `/server/files/directory`
+- **Camera**: the API key is only sent to the printer's own address, not
+  to a camera URL on another host; after a failed snapshot the camera
+  waits 30 s before trying again; a camera added or removed on the printer
+  is picked up when the integration reconnects
 - **HA version**: Home Assistant 2024.1+
 - **Icon**: shipped in `custom_components/snapmaker_u1/brand/` (light and dark,
   256 px and 512 px), which Home Assistant 2026.3+ uses automatically. Older

@@ -12,6 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, unique_id_prefix
+from .pysnapmaker import SnapmakerAuthError
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .sensor import SnapmakerBaseEntity
 
@@ -73,7 +74,12 @@ class SnapmakerPrintPreview(SnapmakerBaseEntity, ImageEntity):
             return self._image
         try:
             result = await client.fetch_thumbnail(filename)
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+        except (
+            aiohttp.ClientError,
+            asyncio.TimeoutError,
+            ValueError,
+            SnapmakerAuthError,
+        ) as exc:
             _LOGGER.debug("No preview for %s: %s", filename, exc)
             return None
         if result is None or filename != self._filename:

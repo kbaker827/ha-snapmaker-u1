@@ -1,12 +1,14 @@
 """Usage counters for maintenance reminders.
 
-The U1 keeps no lifetime statistics for its nozzles or fans, so Home
-Assistant counts them from the live data while it is watching:
+The U1 counts tool changes per toolhead (shown as T<n> Tool Changes), but no
+heater time, filament or fan run time. Home Assistant counts those from the
+live data while it is watching:
 
-- per nozzle: time its heater had a target (wear on heater and thermistor)
-  and filament pushed through it (taken from the print's filament use while
-  that tool was active);
-- the part-cooling fan's run time.
+- per nozzle: time its heater had a target (wear on heater and thermistor),
+  filament pushed through it (taken from the print's filament use while that
+  tool was active) and its part-cooling fan's run time;
+- the part-cooling fans' total run time. Klipper's ``fan`` is always the
+  active toolhead's fan, so its run time is put on the active tool.
 
 Counters are saved per printer and survive restarts. A reset button per
 nozzle and for the fan starts them again after a replacement.
@@ -34,6 +36,7 @@ MAX_STEP = 60.0
 PART_FAN = "part_fan"
 HEATER_SECONDS = "heater_seconds"
 FILAMENT_MM = "filament_mm"
+FAN_SECONDS = "fan_seconds"  # per nozzle: its part fan
 RUN_SECONDS = "run_seconds"
 
 
@@ -63,6 +66,7 @@ class MaintenanceTracker:
         # counted against the state the printer was in during it.
         self._heated: tuple[str, ...] = ()
         self._fan_on = False
+        self._fan_tool = "extruder"
         self._last_filament: float | None = None
         self._last_filename: str | None = None
 
@@ -113,11 +117,13 @@ class MaintenanceTracker:
                 changed = True
             if self._fan_on:
                 self._add(PART_FAN, RUN_SECONDS, step)
+                self._add(self._fan_tool, FAN_SECONDS, step)
                 changed = True
         self._heated = tuple(
             key for key, extruder in data.extruders.items() if extruder.target > 0
         )
         self._fan_on = data.fan.speed > 0
+        self._fan_tool = data.toolhead.active_extruder or "extruder"
 
         changed |= self._count_filament(data)
         if changed:

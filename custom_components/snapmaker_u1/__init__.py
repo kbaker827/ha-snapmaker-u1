@@ -325,13 +325,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entry, data={**entry.data, CONF_SERIAL: serial}
         )
 
-    # Register services only once (first loaded entry)
-    if not hass.services.has_service(DOMAIN, SERVICE_EXECUTE_GCODE):
-        _register_services(hass)
+    try:
+        # Register services only once (first loaded entry)
+        if not hass.services.has_service(DOMAIN, SERVICE_EXECUTE_GCODE):
+            _register_services(hass)
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    _apply_temperature_unit(hass, entry)
-    await async_ensure_card_resource(hass)
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        _apply_temperature_unit(hass, entry)
+        await async_ensure_card_resource(hass)
+    except Exception:
+        # The WebSocket task and HTTP session are already running: stop them,
+        # or every retry would leave another connection behind.
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        await coordinator.async_shutdown()
+        raise
 
     # Reload the entry if options change (e.g. scan interval)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))

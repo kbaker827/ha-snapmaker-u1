@@ -19,6 +19,7 @@ from .definitions import (
     SnapmakerBinarySensorEntityDescription,
     chamber_device_binary_sensors,
 )
+from .definitions_firmware import RECOVERABLE_PRINT_SENSOR, feeder_problem_sensor
 from .popstatus_entity import PopStatusEntity, get_popstatus
 from .pysnapmaker.popstatus import PopStatusClient
 from .sensor import SnapmakerBaseEntity
@@ -40,9 +41,12 @@ async def async_setup_entry(
 
     entities: list[BinarySensorEntity] = [
         SnapmakerBinarySensor(coordinator, description)
-        for description in PRINTER_BINARY_SENSORS
+        for description in [*PRINTER_BINARY_SENSORS, RECOVERABLE_PRINT_SENSOR]
         if description.exists_fn(coordinator)
     ]
+    # Filament feeder faults (Snapmaker feeder modules)
+    for index in sorted(coordinator.data.feeders) if coordinator.data else []:
+        entities.append(SnapmakerBinarySensor(coordinator, feeder_problem_sensor(index)))
 
     # Add dynamic filament runout sensors for each discovered sensor
     if coordinator.client:
@@ -122,9 +126,10 @@ class SnapmakerBinarySensor(SnapmakerBaseEntity, BinarySensorEntity):
         if self.entity_description.value_fn is None:
             return None
         try:
-            return bool(self.entity_description.value_fn(self))
+            value = self.entity_description.value_fn(self)
         except Exception:
             return None
+        return None if value is None else bool(value)
 
     @property
     def available(self) -> bool:

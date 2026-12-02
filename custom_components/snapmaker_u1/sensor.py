@@ -30,6 +30,13 @@ from .definitions import (
     chamber_object_name,
     nozzle_maintenance_sensors,
 )
+from .definitions_firmware import (
+    ACTIVITY_SENSOR,
+    HOST_SENSORS,
+    PRINT_ERROR_SENSOR,
+    spool_tag_attributes,
+    toolhead_sensors,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,7 +52,13 @@ async def async_setup_entry(
     entities: list[SensorEntity] = []
 
     # Standard printer-level sensors and print history totals
-    for description in [*PRINTER_SENSORS, *HISTORY_SENSORS]:
+    for description in [
+        *PRINTER_SENSORS,
+        *HISTORY_SENSORS,
+        PRINT_ERROR_SENSOR,
+        ACTIVITY_SENSOR,
+        *HOST_SENSORS,
+    ]:
         if description.exists_fn(coordinator):
             entities.append(SnapmakerSensor(coordinator, description))
 
@@ -78,6 +91,10 @@ async def async_setup_entry(
         # Usage counters for maintenance reminders
         entities.extend(
             SnapmakerSensor(coordinator, d) for d in nozzle_maintenance_sensors(i)
+        )
+        # Nozzle size, tool changes and feeder (Snapmaker firmware)
+        entities.extend(
+            SnapmakerSensor(coordinator, d) for d in toolhead_sensors(i, coordinator)
         )
 
         # Loaded filament (type/colour from RFID or the touchscreen)
@@ -185,6 +202,8 @@ def _make_filament_attrs_fn(index: int):
             "vendor": slot.vendor,
             "loaded": slot.loaded,
             "official": slot.official,
+            # From the spool's RFID tag (Snapmaker spools)
+            **spool_tag_attributes(self.coordinator.data.spool_tags.get(index)),
         }
 
     return attrs_fn

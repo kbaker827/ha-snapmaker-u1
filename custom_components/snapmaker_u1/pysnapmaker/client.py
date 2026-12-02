@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import re
@@ -61,7 +62,14 @@ from .const import (
     ENDPOINT_MACHINE_SYSTEM_INFO,
     WS_METHOD_UPGRADE_CHECK,
 )
+from .const import (
+    ENDPOINT_FILES_DIRECTORY,
+    ENDPOINT_HISTORY_LIST,
+    ENDPOINT_MACHINE_REBOOT,
+    WS_NOTIFY_PROC_STAT_UPDATE,
+)
 from .firmware import FirmwareUpdateInfo, parse_upgrade_check
+from . import snapmaker_status as sm
 from .thumbnails import pick_thumbnail
 from .models import (
     ChamberDeviceData,
@@ -183,6 +191,16 @@ def _serial_number(product: dict[str, Any]) -> str | None:
     return serial.strip().upper() or None
 
 
+# Snapmaker's own Klipper objects read when the printer has them
+SNAPMAKER_OBJECTS = (
+    sm.MACHINE_STATE_OBJECT,
+    sm.DEFECT_DETECTION_OBJECT,
+    sm.FILAMENT_DETECT_OBJECT,
+    sm.CAVITY_FAN_OBJECT,
+    *sm.FEEDER_OBJECTS,
+)
+
+
 class SnapmakerClient:
     """Async client for the Snapmaker U1 Moonraker API.
 
@@ -229,6 +247,8 @@ class SnapmakerClient:
         self._has_purifier = False
         # Whether the Top Cover was plugged in at setup (None until known).
         self._top_cover_at_setup: bool | None = None
+        # Snapmaker's own Klipper objects found on this printer
+        self._snapmaker_objects: set[str] = set()
         # Klipper objects that decide which entities exist, as seen at setup.
         self._entity_objects: frozenset[str] = frozenset()
         self._objects_changed_callbacks: list[Callable] = []
@@ -391,6 +411,10 @@ class SnapmakerClient:
         """Discovered chamber filter ``output_pin`` objects."""
         return list(self._chamber_filter_keys)
 
+    def has_object(self, name: str) -> bool:
+        """Whether one of Snapmaker's own Klipper objects is on this printer."""
+        return name in self._snapmaker_objects
+
     @property
     def has_top_cover(self) -> bool:
         """True when the official Top Cover is plugged in (seen at setup)."""
@@ -489,6 +513,7 @@ class SnapmakerClient:
             self._has_filament_config = FILAMENT_CONFIG_OBJECT in objects
             self._has_purifier = PURIFIER_OBJECT in objects
             self._has_exclude_object = EXCLUDE_OBJECT in objects
+            self._snapmaker_objects = {o for o in objects if o in SNAPMAKER_OBJECTS}
             if self._has_exclude_object and self._data.exclude_object is None:
                 self._data.exclude_object = ExcludeObjectData()
             if self._has_purifier and self._data.top_cover is None:
@@ -521,6 +546,7 @@ class SnapmakerClient:
             or o == FILAMENT_CONFIG_OBJECT
             or o == PURIFIER_OBJECT
             or o == EXCLUDE_OBJECT
+            or o in SNAPMAKER_OBJECTS
         )
 
     def register_disconnect_callback(self, callback: Callable) -> None:
@@ -534,7 +560,7 @@ class SnapmakerClient:
         self._connected = False
         for future in self._pending_requests.values():
             if not future.done():
-                future.cancel()
+                future.set_exception(ConnectionError("WebSocket connection lost"))
         self._pending_requests.clear()
         if not was_connected or not self._should_reconnect:  # not on shutdown
             return
@@ -571,6 +597,32 @@ class SnapmakerClient:
         )
         self._entity_objects = current
         self._fire_objects_changed()
+
+    def _webcam_signature(self) -> tuple:
+        return tuple((w.name, w.snapshot_url, w.stream_url) for w in self._webcams)
+
+    async def _check_webcams_changed(self) -> None:
+        """Reload when the printer's camera list changed or RTSP was turned on.
+
+        The camera entities are built from these at setup, so e.g. turning on
+        RTSP or plugging in a USB camera needs a reload to show up. An RTSP
+        stream that doesn't answer is kept: after a printer reboot Moonraker
+        is often back before the RTSP server, and reloading then would drop
+        the stream until the next reconnect.
+        """
+        before = self._webcam_signature()
+        old_rtsp = {w.name: w.rtsp_url for w in self._webcams}
+        await self._discover_webcams()
+        rtsp_added = False
+        for index, webcam in enumerate(self._webcams):
+            previous = old_rtsp.get(webcam.name)
+            if webcam.rtsp_url is None and previous:
+                self._webcams[index] = dataclasses.replace(webcam, rtsp_url=previous)
+            elif webcam.rtsp_url and not previous:
+                rtsp_added = True
+        if self._webcam_signature() != before or rtsp_added:
+            _LOGGER.info("Snapmaker U1 cameras changed; reloading")
+            self._fire_objects_changed()
 
     def _fire_objects_changed(self) -> None:
         for cb in list(self._objects_changed_callbacks):
@@ -800,9 +852,29 @@ class SnapmakerClient:
             _LOGGER.debug("Unreadable firmware update check result: %r", result)
         return info
 
+    async def fetch_host_stats(self) -> None:
+        """Free storage and the last job (Moonraker file manager / history)."""
+        try:
+            data = await self._get(ENDPOINT_FILES_DIRECTORY, params={"path": "gcodes"})
+            sm.update_disk_usage(self._data.host, data.get("result"))
+        except SnapmakerAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Could not read the storage space: %s", exc)
+        if not self.has_history:
+            return
+        try:
+            data = await self._get(ENDPOINT_HISTORY_LIST, params={"limit": 1, "order": "desc"})
+            sm.update_last_job(self._data.host, data.get("result"))
+        except SnapmakerAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Could not read the last job: %s", exc)
+
     async def _fetch_component_state(self) -> None:
         """Spoolman active spool and timelapse settings, if available."""
         await self.fetch_history_totals()
+        await self.fetch_host_stats()
         if self.has_spoolman:
             try:
                 data = await self._get(ENDPOINT_SPOOLMAN_SPOOL_ID)
@@ -867,7 +939,12 @@ class SnapmakerClient:
         """Objects to subscribe/query, with the fields wanted (None = all)."""
         fields: dict[str, list[str] | None] = dict.fromkeys(self._all_objects())
         if self._has_filament_config:
-            fields[FILAMENT_CONFIG_OBJECT] = list(FILAMENT_CONFIG_FIELDS)
+            fields[FILAMENT_CONFIG_OBJECT] = [
+                *FILAMENT_CONFIG_FIELDS,
+                *sm.PRINT_PREFERENCE_FIELDS,
+            ]
+        if sm.FILAMENT_DETECT_OBJECT in self._snapmaker_objects:
+            fields[sm.FILAMENT_DETECT_OBJECT] = list(sm.FILAMENT_DETECT_FIELDS)
         return fields
 
     def _all_objects(self) -> list[str]:
@@ -881,6 +958,7 @@ class SnapmakerClient:
             + self._chamber_device_keys
             + ([PURIFIER_OBJECT] if self._has_purifier else [])
             + ([EXCLUDE_OBJECT] if self._has_exclude_object else [])
+            + sorted(self._snapmaker_objects)
         )
 
     # ------------------------------------------------------------------
@@ -937,6 +1015,7 @@ class SnapmakerClient:
                 # Reconnected (e.g. the printer was switched off and on):
                 # refresh state and pick up objects that weren't there before.
                 await self._check_objects_changed()
+                await self._check_webcams_changed()
                 await self.fetch_file_list()
                 await self._fetch_component_state()
             self._ws_connected_once = True
@@ -1046,9 +1125,17 @@ class SnapmakerClient:
                 self._data.last_timelapse = str(info["filename"])
                 await self._notify_callbacks()
 
+        elif method == WS_NOTIFY_PROC_STAT_UPDATE:
+            # About once a second: only pass on a changed (whole-degree) value
+            temp = sm.cpu_temperature(params)
+            if temp is not None and temp != self._data.host.cpu_temperature:
+                self._data.host.cpu_temperature = temp
+                await self._notify_callbacks()
+
         elif method == WS_NOTIFY_HISTORY_CHANGED:
             # A print just finished; refresh state, totals and file list
             await self._fetch_printer_state()
+            await self.fetch_host_stats()
             if await self.fetch_history_totals():
                 await self._notify_callbacks()
             await self.fetch_file_list()
@@ -1100,6 +1187,7 @@ class SnapmakerClient:
                 info = ps["info"] or {}
                 self._data.print_stats.current_layer = info.get("current_layer") or 0
                 self._data.print_stats.total_layer = info.get("total_layer") or 0
+            sm.update_print_error(self._data, ps)
             changed = True
 
         if "virtual_sdcard" in status:
@@ -1112,6 +1200,8 @@ class SnapmakerClient:
                 self._data.virtual_sdcard.file_position = vsd["file_position"]
             if "file_size" in vsd:
                 self._data.virtual_sdcard.file_size = vsd["file_size"]
+            if "pl_env_valid" in vsd:
+                self._data.virtual_sdcard.recoverable = bool(vsd["pl_env_valid"])
             changed = True
 
         # Handle up to 4 extruders (extruder, extruder1, extruder2, extruder3)
@@ -1132,6 +1222,7 @@ class SnapmakerClient:
                     ed.power = ext["power"]
                 if "can_extrude" in ext:
                     ed.can_extrude = ext["can_extrude"]
+                sm.update_extruder_extras(ed, ext)
                 changed = True
 
         if "heater_bed" in status:
@@ -1220,6 +1311,10 @@ class SnapmakerClient:
 
         if FILAMENT_CONFIG_OBJECT in status:
             self._update_filament_slots(status[FILAMENT_CONFIG_OBJECT])
+            sm.update_print_preferences(self._data, status[FILAMENT_CONFIG_OBJECT])
+            changed = True
+
+        if self._process_snapmaker_objects(status):
             changed = True
 
         # Chamber heaters (Panda Breath / DragonBreath via heater_generic)
@@ -1265,6 +1360,25 @@ class SnapmakerClient:
 
         if changed:
             await self._notify_callbacks()
+
+    def _process_snapmaker_objects(self, status: dict[str, Any]) -> bool:
+        """Snapmaker's own objects (machine state, AI checks, feeders...)."""
+        changed = False
+        for name, update in (
+            (sm.MACHINE_STATE_OBJECT, sm.update_machine_state),
+            (sm.DEFECT_DETECTION_OBJECT, sm.update_defect_detection),
+            (sm.FILAMENT_DETECT_OBJECT, sm.update_spool_tags),
+            *((feeder, sm.update_feeder) for feeder in sm.FEEDER_OBJECTS),
+        ):
+            if isinstance(status.get(name), dict):
+                update(self._data, status[name])
+                changed = True
+        if isinstance(status.get(sm.CAVITY_FAN_OBJECT), dict):
+            self._data.cavity_fan = sm.update_generic_fan(
+                self._data.cavity_fan, status[sm.CAVITY_FAN_OBJECT]
+            )
+            changed = True
+        return changed
 
     def _update_top_cover(self, ps: dict[str, Any]) -> None:
         """Merge a (possibly partial) purifier status update."""
@@ -1605,7 +1719,9 @@ class SnapmakerClient:
 
     async def set_fan_speed(self, speed_pct: int) -> None:
         """Set part-cooling fan speed (0–100 %)."""
-        pwm = int(speed_pct / 100 * 255)
+        # M106 sets the active toolhead's part fan. Round, so the value set
+        # reads back the same (29 % was S73, which reads as 28.6 %).
+        pwm = round(speed_pct / 100 * 255)
         await self.execute_gcode(f"M106 S{pwm}")
 
     async def set_speed_factor(self, speed_pct: int) -> None:
@@ -1775,6 +1891,58 @@ class SnapmakerClient:
         )
         await self._notify_callbacks()
 
+    async def set_print_preference(self, name: str, value: bool | str) -> None:
+        """Change one of the per-print options (SET_PRINT_PREFERENCES)."""
+        param = sm.PRINT_PREFERENCE_PARAMS.get(name)
+        if param is None:
+            raise ValueError(f"Unknown print preference {name}")
+        if name == "filament_entangle_sen":
+            if value not in sm.ENTANGLE_SENSITIVITIES:
+                raise ValueError(f"Tangle sensitivity must be one of {sm.ENTANGLE_SENSITIVITIES}")
+            arg = value
+        else:
+            arg = 1 if value else 0
+        await self.execute_gcode(f"SET_PRINT_PREFERENCES {param}={arg}")
+
+    async def set_defect_detection(self, name: str, value: bool | str) -> None:
+        """Change an AI camera check (DEFECT_DETECTION_CONFIG)."""
+        if name == "sensitivity":
+            if value not in sm.DEFECT_SENSITIVITIES:
+                raise ValueError(f"Sensitivity must be one of {sm.DEFECT_SENSITIVITIES}")
+            await self.execute_gcode(f"DEFECT_DETECTION_CONFIG SENSITIVITY={value}")
+            return
+        param = sm.DEFECT_DETECTION_PARAMS.get(name)
+        if param is None:
+            raise ValueError(f"Unknown defect detection setting {name}")
+        await self.execute_gcode(f"DEFECT_DETECTION_CONFIG {param}={1 if value else 0}")
+
+    async def rescan_spool(self, index: int) -> None:
+        """Read the RFID tag of the spool on nozzle T<index> again."""
+        if not 0 <= index <= 3:
+            raise ValueError(f"Nozzle index must be 0–3, got {index}")
+        await self.execute_gcode(f"FILAMENT_DT_UPDATE CHANNEL={index}")
+
+    async def resume_interrupted_print(self) -> None:
+        """Resume the print a power loss interrupted (power-loss recovery)."""
+        await self.execute_gcode("SDCARD_PRINT_PL_RESTORE")
+
+    async def set_cavity_fan(self, percent: float) -> None:
+        """Set the cavity fan (0–100 %)."""
+        if not 0 <= percent <= 100:
+            raise ValueError(f"Fan speed must be 0–100 %, got {percent}")
+        speed = round(percent / 100, 2)
+        await self.execute_gcode(
+            f"SET_FAN_SPEED FAN={sm.CAVITY_FAN_NAME} SPEED={speed}"
+        )
+
+    async def reboot_host(self) -> None:
+        """Reboot the printer's computer (Moonraker /machine/reboot)."""
+        try:
+            await self._post(ENDPOINT_MACHINE_REBOOT)
+        except (aiohttp.ServerDisconnectedError, aiohttp.ClientConnectionError) as exc:
+            # Moonraker may go down before it answers: the reboot is under way
+            _LOGGER.debug("Connection closed while rebooting the printer: %s", exc)
+
     async def set_active_tool(self, tool_index: int) -> None:
         """Switch the active extruder tool (T0–T3)."""
         if not (0 <= tool_index <= 3):
@@ -1792,13 +1960,17 @@ class SnapmakerClient:
         ws = self._ws
         if ws is None or ws.closed:
             raise ConnectionError("WebSocket not connected")
+        # Snapmaker's repeater forwards the request to the camera service
+        # and wants its own req_id (it logs an error without one). No need to
+        # wait for the answer: the frames show up in monitor.jpg.
+        request_id = self._next_id()
         await ws.send_str(
             json.dumps(
                 {
                     "jsonrpc": "2.0",
                     "method": WS_METHOD_CAMERA_START_MONITOR,
-                    "params": {"domain": "lan", "interval": 0},
-                    "id": self._next_id(),
+                    "params": {"domain": "lan", "interval": 0, "req_id": request_id},
+                    "id": request_id,
                 }
             )
         )

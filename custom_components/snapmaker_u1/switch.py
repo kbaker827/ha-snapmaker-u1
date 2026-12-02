@@ -17,6 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label, chamber_object_name
+from .firmware_controls import FirmwareSwitch, firmware_switch_descriptions
 from .sensor import SnapmakerBaseEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,6 +36,10 @@ async def async_setup_entry(
     # Only the full timelapse plugin can be switched (not the firmware stub)
     if coordinator.client and coordinator.client.has_timelapse_control:
         entities.append(TimelapseSwitch(coordinator))
+    # Snapmaker print preferences and AI defect detection
+    entities.extend(
+        FirmwareSwitch(coordinator, d) for d in firmware_switch_descriptions(coordinator)
+    )
     async_add_entities(entities)
 
 

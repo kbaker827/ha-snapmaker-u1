@@ -25,6 +25,10 @@ ENDPOINT_TIMELAPSE_SETTINGS = "/machine/timelapse/settings"
 ENDPOINT_HISTORY_TOTALS = "/server/history/totals"
 # Includes Snapmaker's "product_info" (firmware version, serial number)
 ENDPOINT_MACHINE_SYSTEM_INFO = "/machine/system_info"
+ENDPOINT_MACHINE_REBOOT = "/machine/reboot"
+# Lists a file root; its reply includes the storage space (disk_usage)
+ENDPOINT_FILES_DIRECTORY = "/server/files/directory"
+ENDPOINT_HISTORY_LIST = "/server/history/list"
 
 # HA event names fired on print-state transitions
 EVENT_PRINT_STARTED = "snapmaker_u1_print_started"
@@ -61,6 +65,8 @@ WS_NOTIFY_FILELIST_CHANGED = "notify_filelist_changed"
 WS_NOTIFY_ACTIVE_SPOOL_SET = "notify_active_spool_set"
 WS_NOTIFY_SPOOLMAN_STATUS = "notify_spoolman_status_changed"
 WS_NOTIFY_TIMELAPSE_EVENT = "notify_timelapse_event"
+# Moonraker's proc_stats, about once a second (includes the CPU temperature)
+WS_NOTIFY_PROC_STAT_UPDATE = "notify_proc_stat_update"
 
 # Klipper object for skipping labelled objects mid-print
 EXCLUDE_OBJECT = "exclude_object"

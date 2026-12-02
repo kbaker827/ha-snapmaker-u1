@@ -157,11 +157,24 @@ async def test_timelapse_failure_raises(coordinator):
 
 
 async def test_active_tool_failure_raises(coordinator):
+    coordinator.data.is_printing = coordinator.data.is_paused = False
     coordinator.client.set_active_tool = AsyncMock(side_effect=RuntimeError("printer said no"))
     select = ActiveToolSelect(coordinator, extruder_count=4)
 
     with pytest.raises(HomeAssistantError, match="printer said no"):
         await select.async_select_option("T2")
+
+
+@pytest.mark.parametrize("state", ["is_printing", "is_paused"])
+async def test_active_tool_refused_during_a_print(coordinator, state):
+    coordinator.data.is_printing = coordinator.data.is_paused = False
+    setattr(coordinator.data, state, True)
+    coordinator.client.set_active_tool = AsyncMock()
+    select = ActiveToolSelect(coordinator, extruder_count=4)
+
+    with pytest.raises(ServiceValidationError):
+        await select.async_select_option("T2")
+    coordinator.client.set_active_tool.assert_not_awaited()
 
 
 async def test_active_tool_without_client_raises(coordinator):
