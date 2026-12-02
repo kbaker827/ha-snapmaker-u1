@@ -147,6 +147,11 @@ with `snapmaker_u1.start_print`.
   plays (and can record) its H.264 stream instead of the MJPEG proxy.
 - If the snapshot endpoint fails, a frame is taken from the MJPEG stream
   instead. That also wakes a stock U1 camera that has gone idle.
+- **Stock firmware** without a `/webcam/` stream: the integration wakes the
+  camera the way the Snapmaker app does (`camera.start_monitor` over the
+  WebSocket) and shows the frame the printer then writes to
+  `/server/files/camera/monitor.jpg`, refreshed about once a second. Snapshots
+  (`camera.snapshot`) work; the live view is built from these stills.
 - The live view proxies the printer's MJPEG stream directly.
 - The URLs in use are shown as `snapshot_url` / `stream_url` attributes on
   the camera entity.

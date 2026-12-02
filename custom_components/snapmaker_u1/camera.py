@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 
 import aiohttp
 from aiohttp import web
@@ -19,7 +20,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, MANUFACTURER, MODEL
-from .pysnapmaker.const import CAMERA_SNAPSHOT_PATH, CAMERA_STREAM_PATH
+from .pysnapmaker.const import (
+    CAMERA_MONITOR_PATH,
+    CAMERA_SNAPSHOT_PATH,
+    CAMERA_STREAM_PATH,
+)
 from .pysnapmaker.models import Webcam
 from .coordinator import SnapmakerDataUpdateCoordinator
 
@@ -34,6 +39,11 @@ MJPEG_MAX_FRAME_SEARCH = 5 * 1024 * 1024
 
 JPEG_SOI = b"\xff\xd8"
 JPEG_EOI = b"\xff\xd9"
+
+# Stock firmware camera (monitor.jpg): how long to wait for a fresh frame after
+# camera.start_monitor, and how often to check for one
+MONITOR_WAIT = 5.0
+MONITOR_POLL_INTERVAL = 0.5
 
 
 class _CameraFetchError(Exception):
@@ -165,6 +175,8 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
                 ("stream", self._stream_url),
                 ("stream", f"{base}{CAMERA_STREAM_PATH}"),
                 ("stream", f"{base}/webcam/?action=stream"),
+                # Stock firmware without /webcam/, see _fetch_monitor_frame
+                ("monitor", f"{base}{CAMERA_MONITOR_PATH}"),
             ]
         else:  # e.g. a USB camera at /webcam2/: only its own URLs
             candidates = [
@@ -225,6 +237,44 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
                     break
             raise _CameraFetchError("no JPEG frame found in stream")
 
+    async def _monitor_modified(
+        self, session: aiohttp.ClientSession, url: str
+    ) -> str | None:
+        """Last-Modified of monitor.jpg, or None if there is none yet."""
+        async with session.head(
+            url,
+            headers=self._client.headers,
+            timeout=aiohttp.ClientTimeout(
+                connect=CAMERA_CONNECT_TIMEOUT, total=CAMERA_READ_TIMEOUT
+            ),
+        ) as resp:
+            if resp.status != 200:
+                return None
+            return resp.headers.get(aiohttp.hdrs.LAST_MODIFIED)
+
+    async def _fetch_monitor_frame(
+        self, session: aiohttp.ClientSession, url: str
+    ) -> bytes:
+        """Wake the stock firmware camera and return the frame it writes.
+
+        The stock U1 firmware has no /webcam/ stream. Like the Snapmaker app,
+        send camera.start_monitor over the WebSocket; the printer then writes a
+        new frame to monitor.jpg about once a second for a few minutes. Wait
+        for a frame newer than the request so a stale one is never shown.
+        """
+        before = await self._monitor_modified(session, url)
+        try:
+            await self._client.start_camera_monitor()
+        except (ConnectionError, aiohttp.ClientError) as exc:
+            raise _CameraFetchError(f"can't wake the camera: {exc}") from exc
+        deadline = time.monotonic() + MONITOR_WAIT
+        while time.monotonic() < deadline:
+            await asyncio.sleep(MONITOR_POLL_INTERVAL)
+            modified = await self._monitor_modified(session, url)
+            if modified is not None and modified != before:
+                return await self._fetch_snapshot(session, url)
+        raise _CameraFetchError("the camera did not write a new monitor.jpg")
+
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
@@ -238,6 +288,8 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
             try:
                 if kind == "snapshot":
                     image = await self._fetch_snapshot(session, url)
+                elif kind == "monitor":
+                    image = await self._fetch_monitor_frame(session, url)
                 else:
                     image = await self._fetch_stream_frame(session, url)
             except (_CameraFetchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
@@ -253,7 +305,8 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
             _LOGGER.warning(
                 "Could not get an image from the Snapmaker U1 webcam. Make sure "
                 "the printer exposes its camera over HTTP (open "
-                "http://%s/webcam/ in a browser). Tried: %s",
+                "http://%s/webcam/ in a browser) or, on stock firmware, that "
+                "Home Assistant is connected to the printer. Tried: %s",
                 self._client.host,
                 "; ".join(errors),
             )
