@@ -173,11 +173,14 @@ with `snapmaker_u1.start_print`.
 |---|---|
 | `snapmaker_u1.execute_gcode` | Send any G-code command or macro |
 | `snapmaker_u1.set_bed_temperature` | Set heated-bed target (°C) |
-| `snapmaker_u1.set_nozzle_temperature` | Set a nozzle target (°C) by extruder index |
+| `snapmaker_u1.set_nozzle_temperature` | Set a nozzle target (°C) by extruder index, without changing the active tool |
 | `snapmaker_u1.start_print` | Start a file that is already on the printer |
 | `snapmaker_u1.exclude_object` | Stop printing one labelled object of the running print ([details](#exclude-object)) |
 
-All services take the printer's `config_entry_id`.
+All services take the printer's `config_entry_id`. A service the printer can't
+carry out (off, Klipper not ready, command refused) fails with the printer's
+reason. Commands that take a while, such as homing or a long macro, are given up
+to 10 minutes to finish.
 
 ### Diagnostics
 **Settings → Devices & Services → Snapmaker U1 → ⋮ → Download diagnostics**
@@ -707,7 +710,13 @@ PopKnomi can be linked to it. Run **Add Integration** again for each extra
 printer or accessory.
 
 - **Changed an IP address?** Use **⋮ → Reconfigure** on that printer's (or
-  accessory's) entry.
+  accessory's) entry. Since 1.18.0 the entities, their history and your
+  automations stay as they are; before that a new address created a second set
+  of entities (`…_2`). Updating to 1.18.0 moves existing entities over without
+  renaming them. If you already changed the address on an older version, the
+  `…_2` entities are the ones that carry on; delete the old unavailable ones
+  under the device. Going back to a version before 1.18.0 after updating
+  creates a new set of entities again.
 - **Polling interval**: **Configure** on a printer entry sets how often state is
   refreshed while the WebSocket is unavailable.
 - **Temperature unit**: **Configure → Temperature unit** picks the unit for
@@ -748,6 +757,11 @@ The same moments fire these events:
 | `snapmaker_u1_print_failed` | A print errors |
 | `snapmaker_u1_print_paused` | A print is paused |
 | `snapmaker_u1_print_cancelled` | A print is cancelled |
+
+Events fire when the state changes while Home Assistant is watching. Restarting
+Home Assistant or reloading the integration doesn't fire them again for a print
+that already finished or started (before 1.18.0 a restart repeated
+`print_complete`).
 
 Example: notify when a print is done.
 

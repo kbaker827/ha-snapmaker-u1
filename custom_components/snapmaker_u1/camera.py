@@ -19,7 +19,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, MODEL
+from .const import DOMAIN, unique_id_prefix
 from .pysnapmaker.const import (
     CAMERA_MONITOR_PATH,
     CAMERA_SNAPSHOT_PATH,
@@ -99,14 +99,14 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         Camera.__init__(self)
         self._coordinator = coordinator
         self._hass = hass
-        host = coordinator.entry.data["host"]
+        id_prefix = unique_id_prefix(coordinator.entry)
         self._webcam = webcam
         if webcam.primary:
             # Unchanged ID/name for the internal camera
-            self._attr_unique_id = f"{host}_webcam"
+            self._attr_unique_id = f"{id_prefix}webcam"
             self._attr_name = "Webcam"
         else:
-            self._attr_unique_id = f"{host}_webcam_{_slug(webcam.name)}"
+            self._attr_unique_id = f"{id_prefix}webcam_{_slug(webcam.name)}"
             self._attr_name = f"Webcam {webcam.name}"
         self._attr_supported_features = (
             CameraEntityFeature.STREAM if webcam.rtsp_url else CameraEntityFeature(0)
@@ -118,13 +118,7 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
 
     @property
     def device_info(self) -> DeviceInfo:
-        host = self._coordinator.entry.data["host"]
-        return DeviceInfo(
-            identifiers={(DOMAIN, host)},
-            name=self._coordinator.printer_name,
-            manufacturer=MANUFACTURER,
-            model=MODEL,
-        )
+        return self._coordinator.device_info
 
     @property
     def is_streaming(self) -> bool:

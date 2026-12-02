@@ -13,7 +13,7 @@ from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, MODEL
+from .const import DOMAIN, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import (
     CHAMBER_SENSOR_TEMPLATE,
@@ -258,17 +258,7 @@ class SnapmakerBaseEntity(CoordinatorEntity[SnapmakerDataUpdateCoordinator]):
 
     @property
     def device_info(self) -> DeviceInfo:
-        host = self.coordinator.entry.data["host"]
-        return DeviceInfo(
-            identifiers={(DOMAIN, host)},
-            name=self.coordinator.printer_name,
-            manufacturer=MANUFACTURER,
-            model=MODEL,
-            sw_version=self.coordinator.data.firmware_version
-            if self.coordinator.data
-            else None,
-            configuration_url=f"http://{host}",
-        )
+        return self.coordinator.device_info
 
 
 class SnapmakerSensor(SnapmakerBaseEntity, SensorEntity):
@@ -283,8 +273,8 @@ class SnapmakerSensor(SnapmakerBaseEntity, SensorEntity):
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_{description.key}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}{description.key}"
         self._last_write = 0.0
         self._written_available: bool | None = None
         self._pending_write = None
@@ -371,8 +361,8 @@ class SnapmakerExtruderSensor(SnapmakerSensor):
         super().__init__(coordinator, description)
         self._extruder_key = extruder_key
         self._label = label
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_{extruder_key}_{description.key}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}{extruder_key}_{description.key}"
         # Override name to include T0/T1/… prefix
         self._attr_name = f"{label} {description.translation_key.replace('_', ' ').title()}"
 
@@ -388,6 +378,6 @@ class SnapmakerChamberSensor(SnapmakerSensor):
         label: str,
     ) -> None:
         super().__init__(coordinator, description)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_chamber_{sensor_key.replace(' ', '_')}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}chamber_{sensor_key.replace(' ', '_')}"
         self._attr_name = label

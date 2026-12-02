@@ -12,11 +12,11 @@ from homeassistant.helpers.entity import DeviceInfo, Entity
 
 from .const import (
     CONF_ENTRY_TYPE,
-    CONF_HOST,
     CONF_PRINTER_ENTRY_ID,
     DATA_POPSTATUS,
     DOMAIN,
     ENTRY_TYPE_POPKNOMI,
+    printer_device_identifier,
 )
 from .pysnapmaker.popstatus import PopStatusClient
 
@@ -59,8 +59,8 @@ class PopStatusEntity(Entity):
         printer = hass.config_entries.async_get_entry(
             entry.data.get(CONF_PRINTER_ENTRY_ID) or ""
         )
-        if printer is not None and printer.data.get(CONF_HOST):
-            info["via_device"] = (DOMAIN, printer.data[CONF_HOST])
+        if printer is not None:
+            info["via_device"] = printer_device_identifier(printer)
         self._attr_device_info = info
 
     async def async_added_to_hass(self) -> None:

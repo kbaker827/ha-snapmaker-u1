@@ -9,6 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -19,6 +20,9 @@ from .const import (
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    MANUFACTURER,
+    MODEL,
+    printer_device_identifier,
 )
 from .helpers import schedule_entry_reload
 from .pysnapmaker.client import SnapmakerAuthError, SnapmakerClient
@@ -26,9 +30,6 @@ from .pysnapmaker.const import PRINT_STATE_EVENTS
 from .pysnapmaker.models import SnapmakerPrinterData
 
 _LOGGER = logging.getLogger(__name__)
-
-# Fallback polling interval used when the WebSocket connection drops
-_FALLBACK_POLL_INTERVAL = timedelta(seconds=30)
 
 
 class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]):
@@ -71,6 +72,11 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
                 "Cannot connect to Snapmaker U1 at %s:%d; will retry", host, port
             )
             return False
+
+        # Remember the state the printer is already in, so the first push
+        # after (re)loading doesn't fire print_complete/print_started for a
+        # print that finished or started before Home Assistant was watching.
+        self._last_print_state = self._client.data.print_stats.state
 
         # Seed coordinator with initial data so entities get values immediately
         self.async_set_updated_data(self._client.data)
@@ -142,13 +148,9 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         }
 
         # Attach device_id so automations can filter by device
-        dev_reg = dr.async_get(self.hass)
-        host = self.entry.data[CONF_HOST]
-        get_by_identifier = getattr(dev_reg, "async_get_device_by_identifier", None)
-        if get_by_identifier is not None:
-            device = get_by_identifier((DOMAIN, host), self.entry.entry_id)
-        else:  # older Home Assistant
-            device = dev_reg.async_get_device(identifiers={(DOMAIN, host)})
+        device = dr.async_get(self.hass).async_get_device(
+            identifiers={printer_device_identifier(self.entry)}
+        )
         if device:
             event_data["device_id"] = device.id
 
@@ -162,6 +164,22 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
     @property
     def client(self) -> SnapmakerClient | None:
         return self._client
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """The printer's device, shared by all of its entities."""
+        info = DeviceInfo(
+            identifiers={printer_device_identifier(self.entry)},
+            name=self.printer_name,
+            manufacturer=MANUFACTURER,
+            model=MODEL,
+        )
+        if self.data is not None and self.data.firmware_version:
+            info["sw_version"] = self.data.firmware_version
+        if self._client is not None:
+            # base_url keeps a non-default port, unlike http://<host>
+            info["configuration_url"] = self._client.base_url
+        return info
 
     @property
     def printer_name(self) -> str:

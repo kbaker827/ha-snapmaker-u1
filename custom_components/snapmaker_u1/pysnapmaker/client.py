@@ -151,6 +151,14 @@ GCODE_EXTENSIONS = (".gcode", ".g", ".gco", ".ufp")
 
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 
+# Seconds to wait for an ordinary HTTP request.
+REQUEST_TIMEOUT = 10
+# Moonraker answers G-code and print commands only once Klipper has run them,
+# so homing, PAUSE/CANCEL macros or a bed mesh easily outlast REQUEST_TIMEOUT.
+# With the short limit those commands were reported as failed while the
+# printer carried them out.
+COMMAND_TIMEOUT = 600
+
 
 class SnapmakerClient:
     """Async client for the Snapmaker U1 Moonraker API.
@@ -177,6 +185,8 @@ class SnapmakerClient:
         self._ws_task: Optional[asyncio.Task] = None
         self._request_id = 0
         self._pending_requests: dict[int, asyncio.Future] = {}
+        # WebSocket error messages already logged as warnings
+        self._ws_errors_seen: set[str] = set()
 
         self._data = SnapmakerPrinterData()
         self._connected = False
@@ -842,6 +852,15 @@ class SnapmakerClient:
 
     async def _handle_ws_message(self, msg: dict[str, Any]) -> None:
         """Dispatch an incoming WebSocket message."""
+        if "error" in msg and "id" in msg:
+            self._log_ws_error(msg)
+            req_id = msg.get("id")
+            if req_id and req_id in self._pending_requests:
+                self._pending_requests.pop(req_id).set_exception(
+                    RuntimeError(str(msg["error"]))
+                )
+            return
+
         if "result" in msg:
             # Response to a previous request (e.g., subscription ack)
             result = msg["result"]
@@ -906,6 +925,24 @@ class SnapmakerClient:
             await self._fetch_printer_state()
             await self.fetch_file_list()
             self._schedule_timelapse_refresh()
+
+    def _log_ws_error(self, msg: dict[str, Any]) -> None:
+        """Log a request the printer rejected over the WebSocket.
+
+        A warning the first time each error is seen, then debug: the camera
+        asks for a frame on every snapshot, and the same rejection would
+        otherwise flood the log.
+        """
+        error = msg.get("error")
+        if isinstance(error, dict):
+            text = f"{error.get('message', '')} (code {error.get('code')})"
+        else:
+            text = str(error)
+        level = logging.DEBUG if text in self._ws_errors_seen else logging.WARNING
+        self._ws_errors_seen.add(text)
+        _LOGGER.log(
+            level, "Printer rejected WebSocket request %s: %s", msg.get("id"), text
+        )
 
     async def _process_status(self, status: dict[str, Any]) -> None:
         """Parse a Moonraker status dict and update the data model."""
@@ -1190,18 +1227,23 @@ class SnapmakerClient:
             url,
             headers=self.headers,
             params=params,
-            timeout=aiohttp.ClientTimeout(total=10),
+            timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
         ) as resp:
             _raise_for_status(resp)
             return await resp.json()
 
-    async def _post(self, endpoint: str, data: dict | None = None) -> dict:
+    async def _post(
+        self,
+        endpoint: str,
+        data: dict | None = None,
+        timeout: float = REQUEST_TIMEOUT,
+    ) -> dict:
         url = f"{self.base_url}{endpoint}"
         async with self._session.post(
             url,
             headers=self.headers,
             json=data or {},
-            timeout=aiohttp.ClientTimeout(total=10),
+            timeout=aiohttp.ClientTimeout(total=timeout),
         ) as resp:
             _raise_for_status(resp)
             if resp.content_length == 0 or resp.status == 204:
@@ -1386,15 +1428,15 @@ class SnapmakerClient:
 
     async def pause_print(self) -> None:
         """Pause the active print."""
-        await self._post(ENDPOINT_PRINT_PAUSE)
+        await self._post(ENDPOINT_PRINT_PAUSE, timeout=COMMAND_TIMEOUT)
 
     async def resume_print(self) -> None:
         """Resume a paused print."""
-        await self._post(ENDPOINT_PRINT_RESUME)
+        await self._post(ENDPOINT_PRINT_RESUME, timeout=COMMAND_TIMEOUT)
 
     async def cancel_print(self) -> None:
         """Cancel the active print."""
-        await self._post(ENDPOINT_PRINT_CANCEL)
+        await self._post(ENDPOINT_PRINT_CANCEL, timeout=COMMAND_TIMEOUT)
 
     async def emergency_stop(self) -> None:
         """Trigger an emergency stop (halts all motion immediately)."""
@@ -1406,7 +1448,9 @@ class SnapmakerClient:
 
     async def execute_gcode(self, script: str) -> None:
         """Send a G-code command or macro."""
-        await self._post(ENDPOINT_GCODE_SCRIPT, {"script": script})
+        await self._post(
+            ENDPOINT_GCODE_SCRIPT, {"script": script}, timeout=COMMAND_TIMEOUT
+        )
 
     async def home_axes(self, axes: str = "") -> None:
         """Home one or more axes. Pass 'X', 'Y', 'Z' or leave empty for all."""
@@ -1418,10 +1462,18 @@ class SnapmakerClient:
         await self.execute_gcode(f"M140 S{temp}")
 
     async def set_nozzle_temperature(self, temp: float, index: int = 0) -> None:
-        """Set the nozzle target temperature (index 0–3 for T0–T3)."""
+        """Set the nozzle target temperature (index 0–3 for T0–T3).
+
+        Addresses the heater directly. Selecting the tool first (``T1`` then
+        ``M104``) made the U1 physically change tools just to set a
+        temperature, even in the middle of a print.
+        """
         if not (0 <= index <= 3):
             raise ValueError(f"Extruder index must be 0–3, got {index}")
-        await self.execute_gcode(f"T{index}\nM104 S{temp}")
+        heater = "extruder" if index == 0 else f"extruder{index}"
+        await self.execute_gcode(
+            f"SET_HEATER_TEMPERATURE HEATER={heater} TARGET={temp}"
+        )
 
     async def set_fan_speed(self, speed_pct: int) -> None:
         """Set part-cooling fan speed (0–100 %)."""
@@ -1625,7 +1677,9 @@ class SnapmakerClient:
 
     async def start_print(self, filename: str) -> None:
         """Start printing the given G-code file from the virtual SD card."""
-        await self._post(ENDPOINT_PRINT_START, {"filename": filename})
+        await self._post(
+            ENDPOINT_PRINT_START, {"filename": filename}, timeout=COMMAND_TIMEOUT
+        )
 
     async def list_files(self) -> list[dict]:
         """Return a list of G-code file metadata dicts from the printer."""

@@ -22,7 +22,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .const import DOMAIN, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label, chamber_object_name
 from .pysnapmaker.client import SnapmakerClient
@@ -317,8 +317,8 @@ class SnapmakerNumberEntity(SnapmakerBaseEntity, NumberEntity):
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_{description.key}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}{description.key}"
 
     @property
     def native_value(self) -> float | None:
@@ -382,6 +382,6 @@ class SnapmakerExtruderNumberEntity(SnapmakerNumberEntity):
         label: str,
     ) -> None:
         super().__init__(coordinator, description)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_{extruder_key}_target_setpoint"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}{extruder_key}_target_setpoint"
         self._attr_name = f"{label} Target Temperature"

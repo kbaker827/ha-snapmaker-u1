@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DOMAIN, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .sensor import SnapmakerBaseEntity
 
@@ -42,7 +42,7 @@ class SnapmakerPrintPreview(SnapmakerBaseEntity, ImageEntity):
     ) -> None:
         SnapmakerBaseEntity.__init__(self, coordinator)
         ImageEntity.__init__(self, hass)
-        self._attr_unique_id = f"{coordinator.entry.data['host']}_print_preview"
+        self._attr_unique_id = f"{unique_id_prefix(coordinator.entry)}print_preview"
         self._filename: str | None = None
         self._image: bytes | None = None
         self._track_filename()
