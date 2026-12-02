@@ -884,4 +884,10 @@ PopStatus and PopKnomi protocols come from the web UIs in BIQU's published
 firmware ([PopStatus](https://github.com/bigtreetech/PopStatus),
 [PopKnomi](https://github.com/bigtreetech/PopKnomi)).
 
+### Contributors
+
+- [@MrJosu](https://github.com/MrJosu): stock firmware camera support
+  (`camera.start_monitor`), found, patched and tested on a stock U1
+  ([#56](https://github.com/kbaker827/ha-snapmaker-u1/issues/56)).
+
 Moonraker API documentation: https://moonraker.readthedocs.io
