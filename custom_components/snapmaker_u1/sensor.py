@@ -19,6 +19,8 @@ from .definitions import (
     CHAMBER_SENSOR_TEMPLATE,
     EXTRUDER_SENSORS,
     EXCLUDE_OBJECT_SENSOR,
+    HISTORY_SENSORS,
+    PART_FAN_RUN_TIME_SENSOR,
     PRINTER_SENSORS,
     TIMELAPSE_SENSOR,
     TOP_COVER_SENSORS,
@@ -26,6 +28,7 @@ from .definitions import (
     chamber_device_sensors,
     chamber_label,
     chamber_object_name,
+    nozzle_maintenance_sensors,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,8 +44,8 @@ async def async_setup_entry(
 
     entities: list[SensorEntity] = []
 
-    # Standard printer-level sensors
-    for description in PRINTER_SENSORS:
+    # Standard printer-level sensors and print history totals
+    for description in [*PRINTER_SENSORS, *HISTORY_SENSORS]:
         if description.exists_fn(coordinator):
             entities.append(SnapmakerSensor(coordinator, description))
 
@@ -72,6 +75,11 @@ async def async_setup_entry(
                 SnapmakerExtruderSensor(coordinator, extruder_desc, extruder_key, label)
             )
 
+        # Usage counters for maintenance reminders
+        entities.extend(
+            SnapmakerSensor(coordinator, d) for d in nozzle_maintenance_sensors(i)
+        )
+
         # Loaded filament (type/colour from RFID or the touchscreen)
         if coordinator.client and coordinator.client.has_filament_config:
             entities.append(
@@ -86,6 +94,8 @@ async def async_setup_entry(
                     ),
                 )
             )
+
+    entities.append(SnapmakerSensor(coordinator, PART_FAN_RUN_TIME_SENSOR))
 
     # Chamber / extra temperature sensors (e.g. chamber thermistor, MCU temp)
     temp_keys = coordinator.client.temp_sensor_keys if coordinator.client else []

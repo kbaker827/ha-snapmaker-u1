@@ -21,6 +21,10 @@ ENDPOINT_WEBCAMS_LIST = "/server/webcams/list"
 ENDPOINT_SPOOLMAN_SPOOL_ID = "/server/spoolman/spool_id"
 ENDPOINT_SPOOLMAN_STATUS = "/server/spoolman/status"
 ENDPOINT_TIMELAPSE_SETTINGS = "/machine/timelapse/settings"
+# Moonraker [history] job totals (loaded on stock U1 firmware)
+ENDPOINT_HISTORY_TOTALS = "/server/history/totals"
+# Includes Snapmaker's "product_info" (firmware version, serial number)
+ENDPOINT_MACHINE_SYSTEM_INFO = "/machine/system_info"
 
 # HA event names fired on print-state transitions
 EVENT_PRINT_STARTED = "snapmaker_u1_print_started"
@@ -28,6 +32,10 @@ EVENT_PRINT_COMPLETE = "snapmaker_u1_print_complete"
 EVENT_PRINT_FAILED = "snapmaker_u1_print_failed"
 EVENT_PRINT_PAUSED = "snapmaker_u1_print_paused"
 EVENT_PRINT_CANCELLED = "snapmaker_u1_print_cancelled"
+# Heating and probing are done and the first layer is being printed
+EVENT_FIRST_LAYER_STARTED = "snapmaker_u1_first_layer_started"
+# The first layer is down (the second one started)
+EVENT_FIRST_LAYER_COMPLETE = "snapmaker_u1_first_layer_complete"
 
 # Map Moonraker print state → HA event suffix (only states that trigger events)
 PRINT_STATE_EVENTS: dict[str, str] = {
@@ -41,6 +49,9 @@ PRINT_STATE_EVENTS: dict[str, str] = {
 # WebSocket
 WS_ENDPOINT = "/websocket"
 WS_METHOD_SUBSCRIBE = "printer.objects.subscribe"
+# Asks the printer's system service whether Snapmaker has newer firmware
+# (WebSocket only; needs Snapmaker Cloud sign-in)
+WS_METHOD_UPGRADE_CHECK = "system.upgrade_check_remote"
 WS_NOTIFY_STATUS_UPDATE = "notify_status_update"
 WS_NOTIFY_KLIPPY_READY = "notify_klippy_ready"
 WS_NOTIFY_KLIPPY_SHUTDOWN = "notify_klippy_shutdown"

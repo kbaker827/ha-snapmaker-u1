@@ -23,6 +23,7 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     CONF_HOST,
     CONF_PORT,
+    CONF_SERIAL,
     CONF_TEMPERATURE_UNIT,
     DATA_POPSTATUS,
     DEFAULT_PORT,
@@ -36,6 +37,7 @@ from .const import (
     unique_id_prefix,
 )
 from .coordinator import SnapmakerDataUpdateCoordinator
+from .maintenance import async_remove_counters
 from .frontend import (
     async_ensure_card_resource,
     async_register_frontend,
@@ -57,6 +59,7 @@ PLATFORMS: list[Platform] = [
     Platform.NUMBER,
     Platform.SELECT,
     Platform.SWITCH,
+    Platform.UPDATE,
 ]
 # A BIQU PopStatus light bar entry
 POPSTATUS_PLATFORMS: list[Platform] = [
@@ -313,6 +316,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
+    # Remember the serial number, so discovery can follow the printer to a
+    # new IP address. Saved before the update listener is added: this
+    # mustn't trigger a reload.
+    serial = coordinator.data.serial_number if coordinator.data else None
+    if serial and entry.data.get(CONF_SERIAL) != serial:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_SERIAL: serial}
+        )
+
     # Register services only once (first loaded entry)
     if not hass.services.has_service(DOMAIN, SERVICE_EXECUTE_GCODE):
         _register_services(hass)
@@ -425,5 +437,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     others = [
         e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id
     ]
+    if not is_accessory_entry(entry):
+        await async_remove_counters(hass, entry.entry_id)
     if not others:
         await async_remove_lovelace_resource(hass)
