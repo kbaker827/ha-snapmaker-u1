@@ -18,7 +18,13 @@ from homeassistant.components import frontend, websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
-from .const import CONF_ENTRY_TYPE, CONF_PRINTER_ENTRY_ID, DOMAIN, is_accessory_entry
+from .const import (
+    CONF_ENTRY_TYPE,
+    CONF_PRINTER_ENTRY_ID,
+    DOMAIN,
+    is_accessory_entry,
+    unique_id_prefix,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -157,7 +163,7 @@ def ws_entities(
                 key = reg_entry.unique_id[len(prefix):]
                 entities[f"{reg_entry.domain}.{role_prefix}{key}"] = reg_entry.entity_id
 
-        add_roles(entry.entry_id, f"{entry.data.get('host', '')}_")
+        add_roles(entry.entry_id, unique_id_prefix(entry))
         # BIQU accessories linked to this printer, with roles such as
         # "light.popstatus_light" or "select.popknomi_screen_off".
         for pop in entries:

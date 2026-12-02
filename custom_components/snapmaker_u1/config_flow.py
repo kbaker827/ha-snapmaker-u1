@@ -70,10 +70,18 @@ def _connection_error(result: str) -> str:
     return "invalid_auth" if result == CONNECTION_INVALID_AUTH else "cannot_connect"
 
 
+def _printer_unique_id(host: str, port: int) -> str:
+    """Config entry unique ID of a printer, used to spot duplicates."""
+    return f"snapmaker_u1_{host}_{port}"
+
+
 class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Snapmaker U1."""
 
     VERSION = 1
+    # 1.2: printer entity unique IDs and the device identifier use the entry
+    # ID instead of the host (see async_migrate_entry in __init__.py).
+    MINOR_VERSION = 2
 
     @staticmethod
     @config_entries.callback
@@ -172,8 +180,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # Test connectivity before saving
             result = await SnapmakerClient.async_check_connection(host, port, api_key)
             if result == CONNECTION_OK:
-                unique_id = f"snapmaker_u1_{host}_{port}"
-                await self.async_set_unique_id(unique_id)
+                await self.async_set_unique_id(_printer_unique_id(host, port))
                 self._abort_if_unique_id_configured()
 
                 return self.async_create_entry(
@@ -206,15 +213,32 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             port = user_input.get(CONF_PORT, DEFAULT_PORT)
             api_key = user_input.get(CONF_API_KEY, "").strip() or None
 
+            unique_id = _printer_unique_id(host, port)
+            # The add step uses the address to spot duplicates, so keep the ID
+            # in step with it and don't move onto another printer's address.
+            if any(
+                e.unique_id == unique_id and e.entry_id != entry.entry_id
+                for e in self.hass.config_entries.async_entries(DOMAIN)
+            ):
+                return self.async_abort(reason="already_configured")
             result = await SnapmakerClient.async_check_connection(host, port, api_key)
             if result == CONNECTION_OK:
-                return self.async_update_reload_and_abort(
+                updates: dict[str, Any] = {"unique_id": unique_id}
+                old_host = entry.data.get(CONF_HOST)
+                if entry.title == f"Snapmaker U1 ({old_host})":
+                    # Default title: follow the new address. A renamed entry
+                    # keeps the user's name.
+                    updates["title"] = f"Snapmaker U1 ({host})"
+                return self._async_update_and_finish(
                     entry,
-                    data_updates={
+                    "reconfigure_successful",
+                    data={
+                        **entry.data,
                         CONF_HOST: host,
                         CONF_PORT: port,
                         CONF_API_KEY: api_key,
                     },
+                    **updates,
                 )
             errors["base"] = _connection_error(result)
 
@@ -240,6 +264,24 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    @callback
+    def _async_update_and_finish(
+        self, entry: ConfigEntry, reason: str, **changes: Any
+    ) -> FlowResult:
+        """Save changes to an entry, make sure it reloads, and end the flow.
+
+        A loaded entry reloads itself through its update listener; reloading
+        it here as well (async_update_reload_and_abort) is reported by Home
+        Assistant and stops working in 2026.12. The listener only runs when
+        something changed, so an unchanged entry (e.g. the same key entered
+        again after fixing Moonraker) and one whose setup failed (no listener
+        yet) are reloaded here.
+        """
+        changed = self.hass.config_entries.async_update_entry(entry, **changes)
+        if not changed or not entry.update_listeners:
+            schedule_entry_reload(self.hass, entry.entry_id)
+        return self.async_abort(reason=reason)
+
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> FlowResult:
@@ -259,14 +301,11 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             api_key = user_input.get(CONF_API_KEY, "").strip() or None
             result = await SnapmakerClient.async_check_connection(host, port, api_key)
             if result == CONNECTION_OK:
-                self.hass.config_entries.async_update_entry(
-                    entry, data={**entry.data, CONF_API_KEY: api_key}
+                return self._async_update_and_finish(
+                    entry,
+                    "reauth_successful",
+                    data={**entry.data, CONF_API_KEY: api_key},
                 )
-                # A loaded entry reloads itself through its update listener.
-                # One whose setup failed on the old key has no listener yet.
-                if not entry.update_listeners:
-                    schedule_entry_reload(self.hass, entry.entry_id)
-                return self.async_abort(reason="reauth_successful")
             errors["base"] = _connection_error(result)
 
         return self.async_show_form(
@@ -296,11 +335,13 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if await PopStatusClient.test_connection(
                 host, async_get_clientsession(self.hass)
             ):
-                self.hass.config_entries.async_update_entry(entry, unique_id=unique_id)
-                return self.async_update_reload_and_abort(
+                return self._async_update_and_finish(
                     entry,
+                    "reconfigure_successful",
+                    unique_id=unique_id,
                     title=f"{_ACCESSORY_NAMES[kind]} ({host})",
-                    data_updates={
+                    data={
+                        **entry.data,
                         CONF_HOST: host,
                         CONF_PRINTER_ENTRY_ID: user_input.get(CONF_PRINTER_ENTRY_ID, ""),
                     },

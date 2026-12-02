@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .const import DOMAIN, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label
 from .pysnapmaker.const import DRAGONBREATH_OBJECT, PANDA_BREATH_OBJECT
@@ -183,8 +183,8 @@ class SnapmakerButton(SnapmakerBaseEntity, ButtonEntity):
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_{description.key}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}{description.key}"
 
     @property
     def available(self) -> bool:

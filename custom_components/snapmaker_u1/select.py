@@ -18,7 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, is_popknomi_entry, is_popstatus_entry
+from .const import DOMAIN, is_popknomi_entry, is_popstatus_entry, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import TOP_COVER_MODES
 from .popstatus_entity import PopStatusEntity, get_popstatus
@@ -93,8 +93,8 @@ class PrintFileSelect(SnapmakerBaseEntity, SelectEntity):
 
     def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
         super().__init__(coordinator)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_print_file"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}print_file"
 
     @property
     def options(self) -> list[str]:
@@ -152,8 +152,8 @@ class ActiveToolSelect(SnapmakerBaseEntity, SelectEntity):
         extruder_count: int,
     ) -> None:
         super().__init__(coordinator)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_active_tool"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}active_tool"
         self._options = [f"T{i}" for i in range(extruder_count)]
         self._current_tool: str = "T0"
 
@@ -207,8 +207,8 @@ class TopCoverModeSelect(SnapmakerBaseEntity, SelectEntity):
 
     def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
         super().__init__(coordinator)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_top_cover_mode_select"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}top_cover_mode_select"
 
     @property
     def current_option(self) -> str | None:
@@ -309,8 +309,8 @@ class ExcludeObjectSelect(SnapmakerBaseEntity, SelectEntity):
 
     def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
         super().__init__(coordinator)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_exclude_object"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}exclude_object"
 
     @property
     def options(self) -> list[str]:

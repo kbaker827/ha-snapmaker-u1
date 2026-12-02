@@ -2,31 +2,38 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform, UnitOfTemperature
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryNotReady,
+    HomeAssistantError,
     ServiceValidationError,
 )
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
     CONF_HOST,
+    CONF_PORT,
     CONF_TEMPERATURE_UNIT,
     DATA_POPSTATUS,
+    DEFAULT_PORT,
     DEFAULT_TEMPERATURE_UNIT,
     DOMAIN,
     TEMP_UNIT_CELSIUS,
     TEMP_UNIT_FAHRENHEIT,
     is_accessory_entry,
     is_popknomi_entry,
+    printer_device_identifier,
+    unique_id_prefix,
 )
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .frontend import (
@@ -127,23 +134,47 @@ def _get_client(hass: HomeAssistant, call: ServiceCall):
     return coordinator.client
 
 
+async def _run_command(command: Awaitable[None]) -> None:
+    """Await a printer command, reporting failures the way Home Assistant expects.
+
+    A bad argument is the caller's mistake (ServiceValidationError); anything
+    else -- printer unreachable, request rejected, timeout -- is a
+    HomeAssistantError, so the service call fails visibly instead of
+    surfacing a raw aiohttp error.
+    """
+    try:
+        await command
+    except ValueError as exc:
+        raise ServiceValidationError(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - reported to the caller
+        # A timeout's message is empty; name the error instead.
+        reason = str(exc) or type(exc).__name__
+        raise HomeAssistantError(f"Snapmaker U1 command failed: {reason}") from exc
+
+
 def _register_services(hass: HomeAssistant) -> None:
     """Register integration-level services (called once on first entry setup)."""
 
     async def handle_execute_gcode(call: ServiceCall) -> None:
-        await _get_client(hass, call).execute_gcode(call.data["script"])
+        client = _get_client(hass, call)
+        await _run_command(client.execute_gcode(call.data["script"]))
 
     async def handle_set_bed_temperature(call: ServiceCall) -> None:
-        await _get_client(hass, call).set_bed_temperature(call.data["temperature"])
+        client = _get_client(hass, call)
+        await _run_command(client.set_bed_temperature(call.data["temperature"]))
 
     async def handle_set_nozzle_temperature(call: ServiceCall) -> None:
-        await _get_client(hass, call).set_nozzle_temperature(
-            call.data["temperature"],
-            call.data.get("extruder_index", 0),
+        client = _get_client(hass, call)
+        await _run_command(
+            client.set_nozzle_temperature(
+                call.data["temperature"],
+                call.data.get("extruder_index", 0),
+            )
         )
 
     async def handle_start_print(call: ServiceCall) -> None:
-        await _get_client(hass, call).start_print(call.data["filename"])
+        client = _get_client(hass, call)
+        await _run_command(client.start_print(call.data["filename"]))
 
     hass.services.async_register(
         DOMAIN, SERVICE_EXECUTE_GCODE, handle_execute_gcode, EXECUTE_GCODE_SCHEMA
@@ -165,10 +196,8 @@ def _register_services(hass: HomeAssistant) -> None:
     )
 
     async def handle_exclude_object(call: ServiceCall) -> None:
-        try:
-            await _get_client(hass, call).exclude_object(call.data["name"])
-        except ValueError as exc:
-            raise ServiceValidationError(str(exc)) from exc
+        client = _get_client(hass, call)
+        await _run_command(client.exclude_object(call.data["name"]))
 
     hass.services.async_register(
         DOMAIN, SERVICE_EXCLUDE_OBJECT, handle_exclude_object, EXCLUDE_OBJECT_SCHEMA
@@ -182,6 +211,85 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     except Exception:  # noqa: BLE001 - the card is optional; never block setup
         _LOGGER.exception("Could not register the Snapmaker U1 dashboard card")
     return True
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Migrate an entry created by an older version of the integration."""
+    if entry.version > 1:
+        # Created by a newer version; don't guess at its layout.
+        return False
+    if entry.minor_version < 2:
+        updates: dict = {"minor_version": 2}
+        if not is_accessory_entry(entry):
+            await _async_migrate_ids_off_host(hass, entry)
+            unique_id = _current_printer_unique_id(hass, entry)
+            if unique_id is not None:
+                updates["unique_id"] = unique_id
+        hass.config_entries.async_update_entry(entry, **updates)
+        _LOGGER.debug("Migrated %s to version 1.2", entry.title)
+    return True
+
+
+def _current_printer_unique_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
+    """The entry unique ID for its current address, if it is out of date.
+
+    Reconfigure didn't update it before 1.18.0, so an entry moved to a new
+    address still claimed the old one: adding a printer there was refused as a
+    duplicate. None when it is already right or another entry holds it.
+    """
+    host = entry.data.get(CONF_HOST)
+    if not host:
+        return None
+    unique_id = f"snapmaker_u1_{host}_{entry.data.get(CONF_PORT, DEFAULT_PORT)}"
+    if entry.unique_id == unique_id or any(
+        other.unique_id == unique_id
+        for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id
+    ):
+        return None
+    return unique_id
+
+
+async def _async_migrate_ids_off_host(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Re-key a printer's entities and device from its host to the entry ID.
+
+    Up to 1.17.1 every unique ID started with the printer's IP address, so a
+    new address orphaned all entities (new "_2" entity IDs, lost history,
+    broken automations). Renaming in place keeps the entity IDs.
+    """
+    host = entry.data.get(CONF_HOST)
+    if not host:
+        return
+    old_prefix = f"{host}_"
+    new_prefix = unique_id_prefix(entry)
+    registry = er.async_get(hass)
+
+    @callback
+    def _new_unique_id(reg_entry: er.RegistryEntry) -> dict[str, str] | None:
+        if not reg_entry.unique_id.startswith(old_prefix):
+            return None
+        new_unique_id = new_prefix + reg_entry.unique_id[len(old_prefix):]
+        if registry.async_get_entity_id(
+            reg_entry.domain, reg_entry.platform, new_unique_id
+        ):
+            _LOGGER.warning(
+                "Not migrating %s: unique ID %s is already taken",
+                reg_entry.entity_id,
+                new_unique_id,
+            )
+            return None
+        return {"new_unique_id": new_unique_id}
+
+    await er.async_migrate_entries(hass, entry.entry_id, _new_unique_id)
+
+    dev_reg = dr.async_get(hass)
+    device = dev_reg.async_get_device(identifiers={(DOMAIN, host)})
+    if device is not None and entry.entry_id in device.config_entries:
+        new_identifier = printer_device_identifier(entry)
+        dev_reg.async_update_device(
+            device.id,
+            new_identifiers=(device.identifiers - {(DOMAIN, host)}) | {new_identifier},
+        )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
