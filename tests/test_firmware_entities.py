@@ -359,3 +359,36 @@ async def test_failed_platform_setup_stops_the_connection():
 
     coordinator.async_shutdown.assert_awaited_once()
     assert "entry1" not in hass.data[DOMAIN]
+
+
+# --- display message, idle state, cloud download ---------------------------------------
+
+
+def _extra(key):
+    from custom_components.snapmaker_u1.definitions_firmware import EXTRA_SENSORS
+
+    return next(d for d in EXTRA_SENSORS if d.key == key)
+
+
+def test_no_display_message_is_unknown(coordinator, data):
+    assert _extra("display_message").value_fn(_entity(coordinator)) is None
+    data.display_message = "x" * 300
+    assert len(_extra("display_message").value_fn(_entity(coordinator))) == 255
+
+
+def test_unexpected_idle_state_is_unknown(coordinator, data):
+    data.idle_timeout.state = "Busy"
+
+    assert _extra("idle_state").value_fn(_entity(coordinator)) is None
+
+
+def test_cloud_download_sensor(coordinator, data):
+    from custom_components.snapmaker_u1.pysnapmaker.models import CloudDownload
+
+    description = _extra("cloud_download")
+    assert description.value_fn(_entity(coordinator)) == "idle"
+    assert description.extra_attributes_fn(_entity(coordinator)) == {}
+
+    data.cloud_download = CloudDownload(state="downloading", percent=40, path="a.gcode")
+    assert description.value_fn(_entity(coordinator)) == "downloading"
+    assert description.extra_attributes_fn(_entity(coordinator))["percent"] == 40

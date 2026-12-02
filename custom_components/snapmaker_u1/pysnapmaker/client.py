@@ -67,9 +67,12 @@ from .const import (
     ENDPOINT_HISTORY_LIST,
     ENDPOINT_MACHINE_REBOOT,
     WS_NOTIFY_PROC_STAT_UPDATE,
+    WS_NOTIFY_FILE_PULL_PROGRESS,
+    ENDPOINT_USERDATA_SPACE,
 )
 from .firmware import FirmwareUpdateInfo, parse_upgrade_check
 from . import snapmaker_status as sm
+from . import extras_status as ex
 from .thumbnails import pick_thumbnail
 from .models import (
     ChamberDeviceData,
@@ -191,14 +194,24 @@ def _serial_number(product: dict[str, Any]) -> str | None:
     return serial.strip().upper() or None
 
 
-# Snapmaker's own Klipper objects read when the printer has them
+# Snapmaker's own Klipper objects (and the bed mesh) read when the printer
+# has them; the per-nozzle tangle detectors are matched by name
 SNAPMAKER_OBJECTS = (
     sm.MACHINE_STATE_OBJECT,
     sm.DEFECT_DETECTION_OBJECT,
     sm.FILAMENT_DETECT_OBJECT,
     sm.CAVITY_FAN_OBJECT,
     *sm.FEEDER_OBJECTS,
+    ex.BED_MESH_OBJECT,
+    ex.TIMELAPSE_OBJECT,
 )
+
+# At most this often for CPU and memory use (Moonraker reports every second)
+HOST_LOAD_NOTIFY_INTERVAL = 30.0
+
+
+def _is_snapmaker_object(name: str) -> bool:
+    return name in SNAPMAKER_OBJECTS or ex.tangle_sensor_index(name) is not None
 
 
 class SnapmakerClient:
@@ -249,6 +262,11 @@ class SnapmakerClient:
         self._top_cover_at_setup: bool | None = None
         # Snapmaker's own Klipper objects found on this printer
         self._snapmaker_objects: set[str] = set()
+        # None until tried: Snapmaker's cheaper storage call, else the file list
+        self._userdata_space_supported: bool | None = None
+        # When CPU / memory use was last passed on, and the values passed on
+        self._host_load_notified = -HOST_LOAD_NOTIFY_INTERVAL
+        self._host_load_sent: tuple[float | None, float | None] = (None, None)
         # Klipper objects that decide which entities exist, as seen at setup.
         self._entity_objects: frozenset[str] = frozenset()
         self._objects_changed_callbacks: list[Callable] = []
@@ -513,7 +531,7 @@ class SnapmakerClient:
             self._has_filament_config = FILAMENT_CONFIG_OBJECT in objects
             self._has_purifier = PURIFIER_OBJECT in objects
             self._has_exclude_object = EXCLUDE_OBJECT in objects
-            self._snapmaker_objects = {o for o in objects if o in SNAPMAKER_OBJECTS}
+            self._snapmaker_objects = {o for o in objects if _is_snapmaker_object(o)}
             if self._has_exclude_object and self._data.exclude_object is None:
                 self._data.exclude_object = ExcludeObjectData()
             if self._has_purifier and self._data.top_cover is None:
@@ -546,7 +564,7 @@ class SnapmakerClient:
             or o == FILAMENT_CONFIG_OBJECT
             or o == PURIFIER_OBJECT
             or o == EXCLUDE_OBJECT
-            or o in SNAPMAKER_OBJECTS
+            or _is_snapmaker_object(o)
         )
 
     def register_disconnect_callback(self, callback: Callable) -> None:
@@ -672,6 +690,13 @@ class SnapmakerClient:
             enabled = [w for w in webcams if w.get("enabled", True)]
             if not enabled:
                 _LOGGER.debug("No enabled webcams found via /server/webcams/list")
+                # Cameras removed since the last look: back to the default
+                # /webcam/ paths, not the removed camera's URLs
+                self._webcams = []
+                self._camera_stream_url = None
+                self._camera_snapshot_url = None
+                self._webcam_info = None
+                self._screen_url = None
                 return
             real_cameras = []
             for w in enabled:
@@ -854,13 +879,7 @@ class SnapmakerClient:
 
     async def fetch_host_stats(self) -> None:
         """Free storage and the last job (Moonraker file manager / history)."""
-        try:
-            data = await self._get(ENDPOINT_FILES_DIRECTORY, params={"path": "gcodes"})
-            sm.update_disk_usage(self._data.host, data.get("result"))
-        except SnapmakerAuthError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            _LOGGER.debug("Could not read the storage space: %s", exc)
+        await self._fetch_storage_space()
         if not self.has_history:
             return
         try:
@@ -870,6 +889,39 @@ class SnapmakerClient:
             raise
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("Could not read the last job: %s", exc)
+
+    async def _fetch_storage_space(self) -> None:
+        """Snapmaker's storage call, else the free space from the file list.
+
+        Listing the gcodes folder works on any Moonraker but reads every
+        file's details, so it's only used when the printer lacks the call.
+        """
+        if self._userdata_space_supported is not False:
+            try:
+                data = await self._post(ENDPOINT_USERDATA_SPACE)
+                result = data.get("result", data) if isinstance(data, dict) else None
+                self._userdata_space_supported = ex.update_userdata_space(
+                    self._data.host, result
+                )
+            except SnapmakerAuthError:
+                raise
+            except aiohttp.ClientResponseError as exc:
+                # 404/405: not Snapmaker's Moonraker. Anything else (busy,
+                # 5xx) is tried again next time.
+                if exc.status in (404, 405):
+                    self._userdata_space_supported = False
+                _LOGGER.debug("get_userdata_space failed (%s); using the file list", exc)
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.debug("get_userdata_space failed (%s); using the file list", exc)
+            if self._userdata_space_supported:
+                return
+        try:
+            data = await self._get(ENDPOINT_FILES_DIRECTORY, params={"path": "gcodes"})
+            sm.update_disk_usage(self._data.host, data.get("result"))
+        except SnapmakerAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Could not read the storage space: %s", exc)
 
     async def _fetch_component_state(self) -> None:
         """Spoolman active spool and timelapse settings, if available."""
@@ -945,6 +997,9 @@ class SnapmakerClient:
             ]
         if sm.FILAMENT_DETECT_OBJECT in self._snapmaker_objects:
             fields[sm.FILAMENT_DETECT_OBJECT] = list(sm.FILAMENT_DETECT_FIELDS)
+        if ex.BED_MESH_OBJECT in self._snapmaker_objects:
+            # Not probed_matrix, profiles or progress: only what's shown
+            fields[ex.BED_MESH_OBJECT] = list(ex.BED_MESH_FIELDS)
         return fields
 
     def _all_objects(self) -> list[str]:
@@ -1126,11 +1181,31 @@ class SnapmakerClient:
                 await self._notify_callbacks()
 
         elif method == WS_NOTIFY_PROC_STAT_UPDATE:
-            # About once a second: only pass on a changed (whole-degree) value
+            # About once a second: pass on a changed (whole-degree) temperature,
+            # and CPU and memory use at most every HOST_LOAD_NOTIFY_INTERVAL
+            host = self._data.host
+            notify = False
             temp = sm.cpu_temperature(params)
-            if temp is not None and temp != self._data.host.cpu_temperature:
-                self._data.host.cpu_temperature = temp
+            if temp is not None and temp != host.cpu_temperature:
+                host.cpu_temperature = temp
+                notify = True
+            ex.update_host_load(host, params)
+            load = (host.cpu_usage, host.memory_usage)
+            now = time.monotonic()
+            if (
+                load != self._host_load_sent
+                and now - self._host_load_notified >= HOST_LOAD_NOTIFY_INTERVAL
+            ):
+                notify = True
+            if notify:
+                if load != self._host_load_sent:
+                    self._host_load_notified = now
+                    self._host_load_sent = load
                 await self._notify_callbacks()
+
+        elif method == WS_NOTIFY_FILE_PULL_PROGRESS:
+            ex.update_cloud_download(self._data, params)
+            await self._notify_callbacks()
 
         elif method == WS_NOTIFY_HISTORY_CHANGED:
             # A print just finished; refresh state, totals and file list
@@ -1378,7 +1453,22 @@ class SnapmakerClient:
                 self._data.cavity_fan, status[sm.CAVITY_FAN_OBJECT]
             )
             changed = True
+        if isinstance(status.get(ex.BED_MESH_OBJECT), dict):
+            ex.update_bed_mesh(self._data, status[ex.BED_MESH_OBJECT])
+            changed = True
+        if isinstance(status.get(ex.TIMELAPSE_OBJECT), dict):
+            ex.update_timelapse(self._data, status[ex.TIMELAPSE_OBJECT])
+            changed = True
+        for name, value in status.items():
+            index = ex.tangle_sensor_index(name)
+            if index is not None and isinstance(value, dict):
+                ex.update_tangle_factor(self._data, index, value)
+                changed = True
         return changed
+
+    def has_tangle_sensor(self, index: int) -> bool:
+        """Whether nozzle T<index> has a tangle detector."""
+        return any(ex.tangle_sensor_index(o) == index for o in self._snapmaker_objects)
 
     def _update_top_cover(self, ps: dict[str, Any]) -> None:
         """Merge a (possibly partial) purifier status update."""
@@ -1933,6 +2023,19 @@ class SnapmakerClient:
         speed = round(percent / 100, 2)
         await self.execute_gcode(
             f"SET_FAN_SPEED FAN={sm.CAVITY_FAN_NAME} SPEED={speed}"
+        )
+
+    async def set_tangle_factor(self, index: int, factor: float) -> None:
+        """Tangle detection factor of nozzle T<index> (higher: less sensitive)."""
+        if not self.has_tangle_sensor(index):
+            raise ValueError(f"T{index} has no tangle detection")
+        if not ex.TANGLE_FACTOR_MIN <= factor <= ex.TANGLE_FACTOR_MAX:
+            raise ValueError(
+                f"Tangle factor must be {ex.TANGLE_FACTOR_MIN}–{ex.TANGLE_FACTOR_MAX}, got {factor}"
+            )
+        await self.execute_gcode(
+            "SET_FILAMENT_ENTANGLE_DETECT_FACTOR "
+            f"SENSOR={ex.tangle_sensor_name(index)} DETECT_FACTOR={factor:.2f}"
         )
 
     async def reboot_host(self) -> None:

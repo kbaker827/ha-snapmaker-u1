@@ -28,6 +28,8 @@ ENDPOINT_MACHINE_SYSTEM_INFO = "/machine/system_info"
 ENDPOINT_MACHINE_REBOOT = "/machine/reboot"
 # Lists a file root; its reply includes the storage space (disk_usage)
 ENDPOINT_FILES_DIRECTORY = "/server/files/directory"
+# Snapmaker's Moonraker: free / total space in MiB (POST)
+ENDPOINT_USERDATA_SPACE = "/server/files/get_userdata_space"
 ENDPOINT_HISTORY_LIST = "/server/history/list"
 
 # HA event names fired on print-state transitions
@@ -67,6 +69,8 @@ WS_NOTIFY_SPOOLMAN_STATUS = "notify_spoolman_status_changed"
 WS_NOTIFY_TIMELAPSE_EVENT = "notify_timelapse_event"
 # Moonraker's proc_stats, about once a second (includes the CPU temperature)
 WS_NOTIFY_PROC_STAT_UPDATE = "notify_proc_stat_update"
+# Snapmaker cloud component: a download from the app or cloud
+WS_NOTIFY_FILE_PULL_PROGRESS = "notify_file_pull_progress"
 
 # Klipper object for skipping labelled objects mid-print
 EXCLUDE_OBJECT = "exclude_object"

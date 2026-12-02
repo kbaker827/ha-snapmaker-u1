@@ -77,9 +77,13 @@ No Snapmaker account or cloud connection is required. The integration does
 | Part Cooling Fan | Fan speed in % |
 | Print Speed / Flow Rate | Current speed and flow overrides in % |
 | Klipper State | `ready` / `startup` / `shutdown` / `error` |
+| Display Message | The text on the printer's screen set with `M117` (*unknown* while there is none) |
+| Idle State | Klipper's idle timeout: `Idle` / `Printing` / `Ready` (diagnostic) |
+| Bed Mesh Range | Highest minus lowest point of the active bed mesh, in mm, with the `profile` and number of `points` (diagnostic) |
 | Print Error / Activity | The printer's error message and what it's doing (e.g. `bed_leveling`, `auto_load`) ([details](#snapmaker-firmware-features)) |
 | T0–T3 Nozzle Diameter / Tool Changes / Feeder | Fitted nozzle size, the printer's own tool-change counter and the filament feeder state ([details](#snapmaker-firmware-features)) |
-| CPU Temperature / Free Storage / Last Job | The printer's computer and its print history ([details](#snapmaker-firmware-features)) |
+| CPU Temperature / CPU Usage / Memory Usage / Free Storage / Last Job | The printer's computer and its print history ([details](#snapmaker-firmware-features)) |
+| Cloud Download | A file the printer is downloading from the Snapmaker app or cloud ([details](#snapmaker-firmware-features)) |
 | Current Object / Last Timelapse | Object being printed and the newest timelapse video, if available ([details](#extended-firmware-extras)) |
 | Total Prints / Total Print Time / Total Filament Used / Longest Print | Lifetime totals from the printer's print history ([details](#print-history-and-maintenance)) |
 | T0–T3 Heater Time / T0–T3 Filament Total / T0–T3 Part Fan Run Time / Part Fan Run Time | Usage counters for maintenance reminders, counted by Home Assistant ([details](#print-history-and-maintenance)) |
@@ -93,6 +97,7 @@ No Snapmaker account or cloud connection is required. The integration does
 | Paused | On while a print is paused |
 | Error | On when a Klipper/print error is active (message in attributes) |
 | Filament runout | One per filament sensor (the U1's `filament_motion_sensor e0…e3` and any `filament_switch_sensor`); on when filament is **not** detected |
+| Timelapse Recording | On while the printer's own timelapse records ([details](#snapmaker-firmware-features)) |
 | T0–T3 Feeder Problem / Interrupted Print | A filament feeder error, and a print a power cut interrupted that can be resumed ([details](#snapmaker-firmware-features)) |
 | Panda Breath / DragonBreath Connected, Drying, Fault | Chamber heater link, Panda Breath filament drying and DragonBreath faults ([details](#panda-breath--dragonbreath-chamber-heater)) |
 | Printer connection (PopStatus / PopKnomi) | On while a BIQU accessory is connected to the printer ([PopStatus](#biqu-popstatus-light-bar), [PopKnomi](#biqu-popknomi-status-display)) |
@@ -118,6 +123,7 @@ No Snapmaker account or cloud connection is required. The integration does
 | T0–T3 Target Temperature | Set each nozzle temperature (0–300 °C) |
 | Part Cooling Fan Speed | 0–100 %, for the active toolhead's fan |
 | Cavity Fan | The U1's cavity fan, 0–100 % (`rpm` attribute) |
+| T0–T3 Tangle Detection Factor | How much filament slip counts as a tangle, per toolhead ([details](#print-preferences)) |
 | Print Speed Override / Flow Rate Override | `M220` / `M221` |
 | Panda Breath Target | Chamber heater target; `0` turns it off, otherwise between its min and max (e.g. 15–70 °C) |
 | Panda Breath Drying Temperature / Drying Time | Settings for the next filament drying cycle ([details](#filament-drying-panda-breath)) |
@@ -510,9 +516,11 @@ only appear on a U1 (stock or Extended Firmware) that has them.
 | **Interrupted Print** / **Resume Interrupted Print** | On when a power cut interrupted a print the printer can resume. The button (`SDCARD_PRINT_PL_RESTORE`) resumes it, and is only available while the printer is idle |
 | **Rescan T0–T3 Spool** | Reads the spool's RFID tag again (`FILAMENT_DT_UPDATE`) |
 | **Cavity Fan** | The cavity fan's speed (`SET_FAN_SPEED FAN=cavity_fan`) |
-| **CPU Temperature** | The printer computer's CPU temperature (updated at most once a minute) |
-| **Free Storage** | Free space for G-code files, with the `total` as an attribute |
+| **CPU Temperature** / **CPU Usage** / **Memory Usage** | The printer computer's CPU temperature, CPU load and RAM in use (updated at most once a minute) |
+| **Free Storage** | Free space for G-code files, with the `total` as an attribute. Read with Snapmaker's `get_userdata_space` call, or from the file list on printers without it |
 | **Last Job** | The newest job in the print history, with its `status` and `end_time` |
+| **Cloud Download** | A file the printer is downloading from the Snapmaker app or cloud: `downloading`, `extracting`, `ready`, `error`, `cancel` and so on, or `idle`. It keeps the last event's state (e.g. `ready`) until the next download. Attributes: `percent`, `file`, `auto_start` (prints when done) and the printer's `message` |
+| **Timelapse Recording** | On while the printer's own timelapse records (`timelapse.is_active`) |
 | **Reboot Printer** | Reboots the printer's computer. Not available during a print, a firmware upgrade, a calibration or a filament load |
 
 ### Print preferences
@@ -527,6 +535,11 @@ options as on the touchscreen (`SET_PRINT_PREFERENCES`):
 | Auto Refill Filament / Refill Ignores Color | Continue from another spool of the same filament when one runs out |
 | Tangle Detection, with **Tangle Sensitivity** (`low` / `medium` / `high`) | Stop when the filament tangles |
 | Light Off After Print | Turn the cavity light off when a print ends |
+
+**T0–T3 Tangle Detection Factor** (0.5–5, default 1.0) sets how much
+filament slip counts as a tangle for that toolhead
+(`SET_FILAMENT_ENTANGLE_DETECT_FACTOR`): higher means fewer false alarms
+but later detection. The printer keeps the value across restarts.
 
 They apply to prints started from the touchscreen or from Home Assistant.
 A print started from the Snapmaker app or Orca sends its own choices.
@@ -1021,11 +1034,16 @@ More examples elsewhere in this README:
   `filament_detect`, `filament_feed left/right`, `fan_generic cavity_fan`,
   the `exception` in `print_stats` and the print preferences in
   `print_task_config`; CPU temperature from Moonraker's
-  `notify_proc_stat_update`, storage from `/server/files/directory`
+  `notify_proc_stat_update` (CPU and memory use passed on at most every
+  30 s), storage from `/server/files/get_userdata_space` (or
+  `/server/files/directory`), cloud downloads from
+  `notify_file_pull_progress`, `bed_mesh`, `timelapse` and the per-toolhead
+  `filament_entangle_detect e<N>_filament`
 - **Camera**: the API key is only sent to the printer's own address, not
   to a camera URL on another host; after a failed snapshot the camera
   waits 30 s before trying again; a camera added or removed on the printer
-  is picked up when the integration reconnects
+  is picked up when the integration reconnects (removing every camera
+  goes back to the default `/webcam/` camera)
 - **HA version**: Home Assistant 2024.1+
 - **Icon**: shipped in `custom_components/snapmaker_u1/brand/` (light and dark,
   256 px and 512 px), which Home Assistant 2026.3+ uses automatically. Older

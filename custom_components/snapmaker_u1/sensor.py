@@ -32,6 +32,7 @@ from .definitions import (
 )
 from .definitions_firmware import (
     ACTIVITY_SENSOR,
+    EXTRA_SENSORS,
     HOST_SENSORS,
     PRINT_ERROR_SENSOR,
     spool_tag_attributes,
@@ -58,6 +59,7 @@ async def async_setup_entry(
         PRINT_ERROR_SENSOR,
         ACTIVITY_SENSOR,
         *HOST_SENSORS,
+        *EXTRA_SENSORS,
     ]:
         if description.exists_fn(coordinator):
             entities.append(SnapmakerSensor(coordinator, description))
