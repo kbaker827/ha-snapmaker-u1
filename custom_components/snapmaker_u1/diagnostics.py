@@ -29,7 +29,18 @@ async def async_get_config_entry_diagnostics(
             "host": client.host if client else entry.data.get("host"),
             "state": dataclasses.asdict(client.data) if client else None,
         }
-    coordinator: SnapmakerDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator: SnapmakerDataUpdateCoordinator | None = hass.data.get(DOMAIN, {}).get(
+        entry.entry_id
+    )
+    if coordinator is None:
+        # Printer off and setup retrying, or setup failed: that's when the
+        # configuration is most needed.
+        return {
+            "config": async_redact_data(dict(entry.data), _REDACT),
+            "options": dict(entry.options),
+            "state": entry.state.value,
+            "loaded": False,
+        }
     data = coordinator.data
 
     config_info = async_redact_data(dict(entry.data), _REDACT)

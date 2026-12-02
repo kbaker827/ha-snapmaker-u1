@@ -5,7 +5,11 @@ import logging
 from dataclasses import dataclass
 from typing import Callable, Coroutine, Any
 
-from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
+from homeassistant.components.button import (
+    ButtonDeviceClass,
+    ButtonEntity,
+    ButtonEntityDescription,
+)
 from homeassistant.const import EntityCategory
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -17,6 +21,7 @@ from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label
 from .maintenance import PART_FAN, extruder_key
 from .pysnapmaker.const import DRAGONBREATH_OBJECT, PANDA_BREATH_OBJECT
+from .pysnapmaker.snapmaker_status import FILAMENT_DETECT_OBJECT
 from .pysnapmaker.client import SnapmakerClient
 from .sensor import SnapmakerBaseEntity
 
@@ -112,6 +117,66 @@ TOP_COVER_FILTER_RESET = SnapmakerButtonEntityDescription(
 )
 
 
+def _idle(coordinator) -> bool:
+    data = coordinator.data
+    return bool(data.is_ready and not (data.is_printing or data.is_paused))
+
+
+# Snapmaker power-loss recovery: resume a print a power cut interrupted
+RESUME_INTERRUPTED_PRINT = SnapmakerButtonEntityDescription(
+    key="resume_interrupted_print",
+    name="Resume Interrupted Print",
+    icon="mdi:power-plug-battery",
+    press_fn=lambda client: client.resume_interrupted_print(),
+    available_fn=lambda coordinator: _idle(coordinator)
+    and bool(coordinator.data.virtual_sdcard.recoverable),
+)
+
+# machine_state_manager states: idle, or stuck in an error
+SAFE_TO_REBOOT_STATES = (0, 7)
+
+# Reboots the printer's computer (Moonraker /machine/reboot)
+REBOOT_PRINTER = SnapmakerButtonEntityDescription(
+    key="reboot_host",
+    name="Reboot Printer",
+    device_class=ButtonDeviceClass.RESTART,
+    entity_category=EntityCategory.CONFIG,
+    press_fn=lambda client: client.reboot_host(),
+    available_fn=lambda coordinator: _safe_to_reboot(coordinator.data),
+)
+
+
+def _safe_to_reboot(data) -> bool:
+    """Not during a print, firmware upgrade, calibration or filament load."""
+    if data.is_printing or data.is_paused:
+        return False
+    state = data.machine_state
+    return state is None or state.main_state in SAFE_TO_REBOOT_STATES
+
+
+def rescan_spool_button(index: int) -> SnapmakerButtonEntityDescription:
+    """Read the RFID tag of the spool on nozzle T<index> again."""
+    return SnapmakerButtonEntityDescription(
+        key=f"{extruder_key(index)}_rescan_spool",
+        name=f"Rescan T{index} Spool",
+        icon="mdi:nfc-search-variant",
+        press_fn=lambda client: client.rescan_spool(index),
+        available_fn=_idle,
+    )
+
+
+def firmware_buttons(coordinator) -> list[SnapmakerButtonEntityDescription]:
+    """Buttons for Snapmaker firmware features this printer has."""
+    descriptions = [REBOOT_PRINTER]
+    data = coordinator.data
+    if data and data.virtual_sdcard.recoverable is not None:
+        descriptions.append(RESUME_INTERRUPTED_PRINT)
+    if coordinator.client and coordinator.client.has_object(FILAMENT_DETECT_OBJECT):
+        count = max(data.extruder_count if data else 0, 1)
+        descriptions.extend(rescan_spool_button(i) for i in range(count))
+    return descriptions
+
+
 def _chamber_device_ready(coordinator, key: str) -> bool:
     device = coordinator.data.chamber_devices.get(key)
     return bool(coordinator.data.is_ready and device and device.connected)
@@ -168,6 +233,7 @@ async def async_setup_entry(
         descriptions.append(TOP_COVER_FILTER_RESET)
     for key in coordinator.client.chamber_device_keys if coordinator.client else []:
         descriptions.extend(chamber_device_buttons(key))
+    descriptions.extend(firmware_buttons(coordinator))
     entities: list[ButtonEntity] = [
         SnapmakerButton(coordinator, description) for description in descriptions
     ]

@@ -84,6 +84,16 @@ def test_long_gap_is_not_counted(tracker):
     assert tracker.value("extruder", HEATER_SECONDS) == 10
 
 
+def test_part_fan_time_goes_to_the_active_tool(tracker):
+    tracker.update(_data(targets=(0, 0), fan=80, tool="extruder"), now=0)
+    tracker.update(_data(targets=(0, 0), fan=80, tool="extruder1"), now=10)  # T0's fan ran
+    tracker.update(_data(targets=(0, 0), fan=80, tool="extruder1"), now=25)  # T1's fan ran
+
+    assert tracker.value("extruder", maintenance_module.FAN_SECONDS) == 10
+    assert tracker.value("extruder1", maintenance_module.FAN_SECONDS) == 15
+    assert tracker.value(PART_FAN, RUN_SECONDS) == 25
+
+
 def test_part_fan_run_time(tracker):
     tracker.update(_data(fan=0), now=0)
     tracker.update(_data(fan=50), now=5)

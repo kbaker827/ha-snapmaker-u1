@@ -5,6 +5,7 @@ import asyncio
 import logging
 import re
 import time
+from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -44,6 +45,9 @@ JPEG_EOI = b"\xff\xd9"
 # camera.start_monitor, and how often to check for one
 MONITOR_WAIT = 5.0
 MONITOR_POLL_INTERVAL = 0.5
+# After every source failed, don't try again for this long (seconds): the
+# card asks for a frame every 2 s, and each attempt walks all the sources.
+FAILURE_BACKOFF = 30.0
 
 
 class _CameraFetchError(Exception):
@@ -115,6 +119,10 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         # (kind, url) of the source that last returned an image
         self._working_source: tuple[str, str] | None = None
         self._warned_unavailable = False
+        # One image request at a time; skip tries until this time after all
+        # sources failed
+        self._image_lock = asyncio.Lock()
+        self._retry_after = 0.0
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -184,10 +192,20 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         seen: set[tuple[str, str]] = set()
         return [c for c in candidates if not (c in seen or seen.add(c))]
 
+    def _headers_for(self, url: str) -> dict[str, str]:
+        """The API key goes only to the printer, not to another host a
+        webcam entry might point at."""
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            return {}
+        printer = (self._client.host or "").strip("[]").lower()
+        return self._client.headers if host and host == printer else {}
+
     async def _fetch_snapshot(self, session: aiohttp.ClientSession, url: str) -> bytes:
         async with session.get(
             url,
-            headers=self._client.headers,
+            headers=self._headers_for(url),
             timeout=aiohttp.ClientTimeout(
                 connect=CAMERA_CONNECT_TIMEOUT, total=CAMERA_READ_TIMEOUT
             ),
@@ -211,7 +229,7 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         """
         async with session.get(
             url,
-            headers=self._client.headers,
+            headers=self._headers_for(url),
             timeout=aiohttp.ClientTimeout(
                 connect=CAMERA_CONNECT_TIMEOUT, total=CAMERA_READ_TIMEOUT
             ),
@@ -237,7 +255,7 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         """Last-Modified of monitor.jpg, or None if there is none yet."""
         async with session.head(
             url,
-            headers=self._client.headers,
+            headers=self._headers_for(url),
             timeout=aiohttp.ClientTimeout(
                 connect=CAMERA_CONNECT_TIMEOUT, total=CAMERA_READ_TIMEOUT
             ),
@@ -275,6 +293,18 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         """Return a single JPEG image from the webcam."""
         if not self.available or self._client is None:
             return None
+        if time.monotonic() < self._retry_after:
+            return None
+        async with self._image_lock:
+            if time.monotonic() < self._retry_after:
+                return None  # a request that just waited for the lock failed
+            image = await self._camera_image()
+        if image is None:
+            self._retry_after = time.monotonic() + FAILURE_BACKOFF
+        return image
+
+    async def _camera_image(self) -> bytes | None:
+        """Try each source in turn; the first image wins."""
         session = async_get_clientsession(self._hass)
         errors: list[str] = []
         for source in self._snapshot_candidates():
@@ -328,7 +358,7 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         try:
             resp = await session.get(
                 stream_url,
-                headers=self._client.headers,
+                headers=self._headers_for(stream_url),
                 timeout=aiohttp.ClientTimeout(
                     total=None, sock_connect=CAMERA_CONNECT_TIMEOUT
                 ),

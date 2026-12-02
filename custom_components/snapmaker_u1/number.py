@@ -32,6 +32,7 @@ from .pysnapmaker.const import (
     PANDA_BREATH_DRY_TEMP_MAX,
     PANDA_BREATH_OBJECT,
 )
+from .pysnapmaker.snapmaker_status import CAVITY_FAN_OBJECT
 from .sensor import SnapmakerBaseEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -45,6 +46,23 @@ class SnapmakerNumberEntityDescription(NumberEntityDescription):
     set_fn: Callable[[SnapmakerClient, float], Coroutine[Any, Any, None]] | None = None
     available_fn: Callable = field(default=lambda coordinator: True)
 
+
+# The U1's cavity (chamber) fan, a Klipper fan_generic
+CAVITY_FAN_NUMBER = SnapmakerNumberEntityDescription(
+    key="cavity_fan",
+    name="Cavity Fan",
+    native_unit_of_measurement=PERCENTAGE,
+    native_min_value=0,
+    native_max_value=100,
+    native_step=1,
+    mode=NumberMode.SLIDER,
+    icon="mdi:fan",
+    value_fn=lambda coordinator: (
+        coordinator.data.cavity_fan.speed if coordinator.data.cavity_fan else None
+    ),
+    set_fn=lambda client, v: client.set_cavity_fan(v),
+    available_fn=lambda coordinator: coordinator.data.is_ready,
+)
 
 # ---------------------------------------------------------------------------
 # Static number entities (not per-extruder)
@@ -168,6 +186,8 @@ async def async_setup_entry(
     # Static entities (bed temp, fan speed, speed factor, flow rate)
     for desc in STATIC_NUMBER_DESCRIPTIONS:
         entities.append(SnapmakerNumberEntity(coordinator, desc))
+    if coordinator.client and coordinator.client.has_object(CAVITY_FAN_OBJECT):
+        entities.append(SnapmakerNumberEntity(coordinator, CAVITY_FAN_NUMBER))
 
     # Per-extruder nozzle temperature setpoints
     extruder_count = max(
@@ -337,6 +357,13 @@ class SnapmakerNumberEntity(SnapmakerBaseEntity, NumberEntity):
             return self.entity_description.available_fn(self.coordinator)
         except Exception:
             return True
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.key != CAVITY_FAN_NUMBER.key:
+            return None
+        fan = self.coordinator.data.cavity_fan if self.coordinator.data else None
+        return {"rpm": fan.rpm if fan else None}
 
     async def async_set_native_value(self, value: float) -> None:
         """Handle the user changing the value in HA."""

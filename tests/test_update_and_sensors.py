@@ -163,15 +163,18 @@ def test_nozzle_maintenance_sensors_read_the_tracker():
     entity.coordinator.maintenance.value.side_effect = lambda part, name: {
         ("extruder2", "heater_seconds"): 7200.4,
         ("extruder2", "filament_mm"): 5000.6,
+        ("extruder2", "fan_seconds"): 60.0,
     }[(part, name)]
 
-    heater, filament = nozzle_maintenance_sensors(2)
+    heater, filament, fan = nozzle_maintenance_sensors(2)
 
     assert heater.key == "extruder2_heater_time"
     assert heater.name == "T2 Heater Time"
     assert heater.value_fn(entity) == 7200
     assert filament.key == "extruder2_filament_total"
     assert filament.value_fn(entity) == 5001
+    assert fan.key == "extruder2_fan_run_time"
+    assert fan.name == "T2 Part Fan Run Time"
 
 
 def test_part_fan_sensor_reads_the_tracker():

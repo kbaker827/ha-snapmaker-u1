@@ -15,6 +15,11 @@ class ExtruderData:
     target: float = 0.0
     power: float = 0.0
     can_extrude: bool = False
+    # Snapmaker toolhead data (None until the printer reports it)
+    nozzle_diameter: Optional[float] = None  # mm
+    switch_count: Optional[int] = None  # tool changes (picks) of this head
+    retry_count: Optional[int] = None
+    error_count: Optional[int] = None
 
 
 @dataclass
@@ -111,6 +116,42 @@ class FilamentSlot:
 
 
 @dataclass
+class SpoolTag:
+    """Details from a Snapmaker spool's RFID tag (``filament_detect``)."""
+
+    manufacturer: Optional[str] = None
+    diameter: Optional[float] = None  # mm
+    weight: Optional[int] = None  # g
+    length: Optional[int] = None  # m
+    drying_temperature: Optional[int] = None  # °C
+    drying_time: Optional[int] = None  # hours
+    nozzle_temperature_min: Optional[int] = None  # °C
+    nozzle_temperature_max: Optional[int] = None
+    bed_temperature: Optional[int] = None
+    manufactured: Optional[str] = None  # YYYY-MM-DD
+    sku: Optional[int] = None
+
+
+@dataclass
+class PrintError:
+    """Snapmaker's coded error for the current print (``print_stats.exception``).
+
+    ``code`` 0 means no error. Snapmaker raises these for e.g. AI defect
+    detection, feeder faults or a missing toolhead.
+    """
+
+    code: int = 0
+    id: int = 0
+    index: int = 0
+    level: int = 0
+    message: str = ""
+
+    @property
+    def active(self) -> bool:
+        return self.code != 0
+
+
+@dataclass
 class PrintStats:
     """Current print job statistics."""
 
@@ -121,6 +162,9 @@ class PrintStats:
     filament_used: float = 0.0
     current_layer: int = 0
     total_layer: int = 0
+    # Klipper's error text for a failed print, and Snapmaker's coded error
+    message: str = ""
+    error: PrintError = field(default_factory=PrintError)
 
 
 @dataclass
@@ -131,6 +175,9 @@ class VirtualSdCard:
     is_active: bool = False
     file_position: int = 0
     file_size: int = 0
+    # Snapmaker power-loss recovery: an interrupted print can be resumed
+    # (None when the firmware doesn't report it)
+    recoverable: Optional[bool] = None
 
 
 @dataclass
@@ -185,6 +232,81 @@ class Webcam:
     primary: bool = False  # the first (internal) camera
     # RTSP stream from the Extended Firmware's camera service, if enabled
     rtsp_url: Optional[str] = None
+
+
+@dataclass
+class MachineState:
+    """What the U1 is doing (Snapmaker's ``machine_state_manager``)."""
+
+    main_state: Optional[int] = None
+    action_code: Optional[int] = None
+
+
+@dataclass
+class PrintPreferences:
+    """Per-print options in Snapmaker's ``print_task_config``.
+
+    Set with SET_PRINT_PREFERENCES; the touchscreen and app show the same
+    options when starting a print.
+    """
+
+    auto_bed_leveling: Optional[bool] = None
+    flow_calibrate: Optional[bool] = None
+    shaper_calibrate: Optional[bool] = None
+    time_lapse_camera: Optional[bool] = None
+    auto_replenish_filament: Optional[bool] = None
+    replenish_ignore_color: Optional[bool] = None
+    filament_entangle_detect: Optional[bool] = None
+    filament_entangle_sen: Optional[str] = None  # low / medium / high
+    end_led_turn_off: Optional[bool] = None
+
+
+@dataclass
+class DefectDetectionSettings:
+    """AI camera checks (Snapmaker's ``defect_detection``)."""
+
+    enabled: Optional[bool] = None  # main switch
+    clean_bed: Optional[bool] = None  # plate is clear before printing
+    noodle: Optional[bool] = None  # spaghetti
+    residue: Optional[bool] = None  # leftovers on the plate
+    nozzle: Optional[bool] = None  # read-only: no G-code sets it
+    sensitivity: Optional[str] = None  # high / low
+
+
+@dataclass
+class FeederChannel:
+    """One channel of a filament feeder module (``filament_feed left|right``)."""
+
+    module_present: Optional[bool] = None
+    filament_detected: Optional[bool] = None
+    auto: Optional[bool] = None  # auto-feed on insert
+    state: Optional[str] = None  # e.g. "load_feeding", "load_finish"
+    error: Optional[str] = None  # "ok", "no_filament", "timeout", ...
+    action: Optional[str] = None  # "load", "unload", "filament_runout", ...
+
+    @property
+    def has_error(self) -> bool:
+        return self.error not in (None, "", "ok")
+
+
+@dataclass
+class GenericFan:
+    """A Klipper ``fan_generic`` (e.g. the U1's cavity fan)."""
+
+    speed: float = 0.0  # percent
+    rpm: Optional[float] = None
+
+
+@dataclass
+class HostStats:
+    """The printer's computer: Moonraker proc_stats, storage, last job."""
+
+    cpu_temperature: Optional[float] = None
+    storage_free: Optional[int] = None  # bytes
+    storage_total: Optional[int] = None
+    last_job: Optional[str] = None  # file name
+    last_job_status: Optional[str] = None  # completed / cancelled / error ...
+    last_job_end: Optional[float] = None  # Unix time
 
 
 @dataclass
@@ -276,6 +398,16 @@ class SnapmakerPrinterData:
 
     # Moonraker job history totals (None when [history] isn't loaded)
     history_totals: Optional[HistoryTotals] = None
+
+    # Snapmaker firmware objects (None when the firmware doesn't have them)
+    machine_state: Optional[MachineState] = None
+    print_preferences: Optional[PrintPreferences] = None
+    defect_detection: Optional[DefectDetectionSettings] = None
+    cavity_fan: Optional[GenericFan] = None
+    # Filament feeder channel and RFID tag per nozzle {0: ..., ...}
+    feeders: dict[int, FeederChannel] = field(default_factory=dict)
+    spool_tags: dict[int, SpoolTag] = field(default_factory=dict)
+    host: HostStats = field(default_factory=HostStats)
 
     # Work-light optimistic state
     work_light_on: bool = False
