@@ -21,6 +21,8 @@ shows your printer's real camera and values.</sub>
 - [Dashboard card](#dashboard-card)
 - [Filament type and colour](#filament-type-and-colour)
 - [Panda Breath / DragonBreath chamber heater](#panda-breath--dragonbreath-chamber-heater)
+- [Print history and maintenance](#print-history-and-maintenance)
+- [Firmware updates](#firmware-updates)
 - [Official Top Cover](#official-top-cover)
 - [BIQU PopStatus light bar](#biqu-popstatus-light-bar)
 - [BIQU PopKnomi status display](#biqu-popknomi-status-display)
@@ -75,6 +77,8 @@ No Snapmaker account or cloud connection is required. The integration does
 | Print Speed / Flow Rate | Current speed and flow overrides in % |
 | Klipper State | `ready` / `startup` / `shutdown` / `error` |
 | Current Object / Last Timelapse | Object being printed and the newest timelapse video, if available ([details](#extended-firmware-extras)) |
+| Total Prints / Total Print Time / Total Filament Used / Longest Print | Lifetime totals from the printer's print history ([details](#print-history-and-maintenance)) |
+| T0–T3 Heater Time / T0–T3 Filament Total / Part Fan Run Time | Usage counters for maintenance reminders, counted by Home Assistant ([details](#print-history-and-maintenance)) |
 | Toolhead Position | X/Y/Z coordinates (with individual attributes). **Disabled by default**: it changes with every move, so enable it under the entity's settings if you need it (updated every 10 s) |
 
 ### Binary sensors
@@ -97,6 +101,7 @@ No Snapmaker account or cloud connection is required. The integration does
 | Home X / Y / Z | Home a single axis |
 | Restart Klipper | Restarts the Klipper process |
 | Reset Top Cover Filter | Resets the filter counter after fitting a new filter (Top Cover only) |
+| Reset T0–T3 Counters / Reset Part Fan Counter | Starts a part's usage counters again after a replacement ([details](#print-history-and-maintenance)) |
 | Panda Breath Start / Stop Drying, DragonBreath Reset Fault | Chamber heater drying and fault reset, if present ([details](#panda-breath--dragonbreath-chamber-heater)) |
 
 ### Controls (numbers, selects, switches, lights)
@@ -399,6 +404,76 @@ chamber_presets:
 
 ---
 
+## Print history and maintenance
+
+### Print history totals
+
+The printer keeps a history of every job. These sensors show its lifetime
+totals and update when a print ends:
+
+| Sensor | What |
+|---|---|
+| Total Prints | Number of jobs started |
+| Total Print Time | Hours spent printing |
+| Total Filament Used | Filament used by all prints (shown in metres) |
+| Longest Print | The longest single print (diagnostic) |
+| Total Job Time | Like Total Print Time, but including heating and pauses. **Disabled by default** |
+
+They're there when the printer's Moonraker has its history component, which
+stock U1 firmware has.
+
+### Maintenance counters
+
+The U1 doesn't keep usage statistics for its nozzles or fans, so Home
+Assistant counts them while it's running:
+
+| Sensor | Counts |
+|---|---|
+| T0–T3 Heater Time | Time the nozzle's heater had a target temperature |
+| T0–T3 Filament Total | Filament pushed through that nozzle (the print's filament use while that tool was active) |
+| Part Fan Run Time | Time the part-cooling fan was running |
+
+They're diagnostic sensors under the printer's device, saved across
+restarts, and only count while Home Assistant can see the printer (counting
+starts when you install 1.19.0). After replacing a nozzle or fan, press its
+**Reset T*n* Counters** / **Reset Part Fan Counter** button to start again.
+Filament is put on the tool that was active when the printer reported it, so
+a few millimetres around a tool change can land on the wrong nozzle: fine for
+maintenance reminders, not for exact accounting.
+
+Example: remind me after 200 heater hours on T0.
+
+```yaml
+automation:
+  - alias: "U1 T0 nozzle check"
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.snapmaker_u1_t0_heater_time
+        above: 200
+    action:
+      - service: notify.mobile_app_my_phone
+        data:
+          message: "T0 has 200 heater hours. Check the nozzle, then press Reset T0 Counters."
+```
+
+## Firmware updates
+
+A **Firmware** update entity shows the firmware the printer runs. When the
+printer is signed in to Snapmaker Cloud, Home Assistant asks it every 6 hours
+whether Snapmaker offers newer firmware and shows the new version (with a
+release-notes link when Snapmaker gives one).
+
+- The printer does the check itself, through its own Snapmaker Cloud
+  connection. On a printer that isn't signed in, the entity shows the
+  installed version and the latest version stays *unknown*.
+- Install updates on the touchscreen or in the Snapmaker app. Home Assistant
+  doesn't flash firmware.
+- Snapmaker doesn't document the printer's answer to this check. The
+  integration reads the format Snapmaker's update service uses; if your
+  printer answers differently, the latest version stays unknown. Turn on
+  debug logging for `custom_components.snapmaker_u1` to see the answer, and
+  please open an issue with it.
+
 ## Official Top Cover
 
 The Snapmaker U1 **Top Cover** (with its air purifier) works with **stock**
@@ -697,6 +772,14 @@ a new tab, where you can view and use it.
    - **Snapmaker U1 printer**
    - **BIQU PopStatus light bar** ([details](#biqu-popstatus-light-bar))
    - **BIQU PopKnomi status display** ([details](#biqu-popknomi-status-display))
+   A U1 on the same network is usually found automatically: it shows up
+   under **Discovered** on that page, so you only confirm it (and enter an
+   API key if your printer needs one). Discovery also keeps track of the
+   printer's IP address: if it changes (DHCP), the entry follows it once
+   the new address reports the same serial number. It doesn't when you set
+   the printer up by hostname, or with an API key (the key isn't sent to an
+   address just because something announced the serial there): reconfigure
+   the entry instead.
 4. For a printer, enter:
    - **IP Address**: the local IP of your printer (e.g. `192.168.1.42`)
    - **Port**: `80` by default (Moonraker is proxied through nginx)
@@ -747,8 +830,9 @@ retrying the connection forever (1.17.0 and later).
 ## Automations
 
 Device triggers are available under the printer's device: **Print started**,
-**Print complete**, **Print failed**, **Print paused** and **Print cancelled**.
-The same moments fire these events:
+**Print complete**, **Print failed**, **Print paused**, **Print cancelled**,
+**First layer started** and **First layer complete**. The same moments fire
+these events:
 
 | Event | When |
 |---|---|
@@ -757,6 +841,14 @@ The same moments fire these events:
 | `snapmaker_u1_print_failed` | A print errors |
 | `snapmaker_u1_print_paused` | A print is paused |
 | `snapmaker_u1_print_cancelled` | A print is cancelled |
+| `snapmaker_u1_first_layer_started` | Heating and probing are done and the first layer is being printed |
+| `snapmaker_u1_first_layer_complete` | The first layer is down (the second layer started); a good time to check the camera |
+
+A print starts heating as soon as it's started: the time between **Print
+started** and **First layer started** is the preheat and probing. The layer
+triggers need the print file to report layers (`SET_PRINT_STATS_INFO
+CURRENT_LAYER=...` in the slicer's layer-change G-code); without that, they
+don't fire.
 
 Events fire when the state changes while Home Assistant is watching. Restarting
 Home Assistant or reloading the integration doesn't fire them again for a print

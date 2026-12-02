@@ -24,6 +24,13 @@ from homeassistant.const import (
 from homeassistant.util import dt as dt_util
 
 from .coordinator import SnapmakerDataUpdateCoordinator
+from .maintenance import (
+    FILAMENT_MM,
+    HEATER_SECONDS,
+    PART_FAN,
+    RUN_SECONDS,
+    extruder_key,
+)
 from .pysnapmaker.const import (
     DRAGONBREATH_OBJECT,
     PANDA_BREATH_OBJECT,
@@ -393,6 +400,157 @@ TOP_COVER_SENSORS: list[SnapmakerSensorEntityDescription] = [
 # ---------------------------------------------------------------------------
 # Extended Firmware / optional Moonraker components
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Print history totals (Moonraker [history], on stock U1 firmware)
+# ---------------------------------------------------------------------------
+
+
+def _history_value(field_name: str, scale: float = 1.0, digits: int | None = None):
+    def fn(self):
+        totals = self.coordinator.data.history_totals
+        if totals is None:
+            return None
+        value = getattr(totals, field_name) * scale
+        return round(value, digits) if digits is not None else value
+
+    return fn
+
+
+def _has_history(coordinator) -> bool:
+    return bool(coordinator.client and coordinator.client.has_history)
+
+
+def _history_available(self) -> bool:
+    return self.coordinator.data.history_totals is not None
+
+
+HISTORY_SENSORS: list[SnapmakerSensorEntityDescription] = [
+    SnapmakerSensorEntityDescription(
+        key="total_prints",
+        translation_key="total_prints",
+        icon="mdi:counter",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda self: (
+            None
+            if self.coordinator.data.history_totals is None
+            else self.coordinator.data.history_totals.total_jobs
+        ),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="total_print_time",
+        translation_key="total_print_time",
+        icon="mdi:printer-3d-nozzle",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_unit_of_measurement=UnitOfTime.HOURS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_history_value("total_print_time", digits=0),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="total_job_time",
+        translation_key="total_job_time",
+        icon="mdi:timer-outline",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_unit_of_measurement=UnitOfTime.HOURS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_registry_enabled_default=False,
+        value_fn=_history_value("total_time", digits=0),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="total_filament_used",
+        translation_key="total_filament_used",
+        icon="mdi:tape-measure",
+        device_class=SensorDeviceClass.DISTANCE,
+        native_unit_of_measurement=UnitOfLength.MILLIMETERS,
+        suggested_unit_of_measurement=UnitOfLength.METERS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_history_value("total_filament_used", digits=0),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="longest_print",
+        translation_key="longest_print",
+        icon="mdi:timer-star-outline",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_unit_of_measurement=UnitOfTime.HOURS,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=_history_value("longest_print", digits=0),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+]
+
+
+# ---------------------------------------------------------------------------
+# Maintenance counters (counted by Home Assistant, see maintenance.py)
+# ---------------------------------------------------------------------------
+
+# Write these at most once a minute: they change on every update while the
+# printer is heating.
+_MAINTENANCE_WRITE_INTERVAL = 60
+
+
+def _maintenance_value(part: str, name: str, digits: int = 0):
+    def fn(self):
+        return round(self.coordinator.maintenance.value(part, name), digits)
+
+    return fn
+
+
+def nozzle_maintenance_sensors(index: int) -> list[SnapmakerSensorEntityDescription]:
+    """Heater time and filament used for nozzle T<index>."""
+    key = extruder_key(index)
+    return [
+        SnapmakerSensorEntityDescription(
+            key=f"{key}_heater_time",
+            name=f"T{index} Heater Time",
+            icon="mdi:fire-circle",
+            device_class=SensorDeviceClass.DURATION,
+            native_unit_of_measurement=UnitOfTime.SECONDS,
+            suggested_unit_of_measurement=UnitOfTime.HOURS,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=_maintenance_value(key, HEATER_SECONDS),
+            min_update_interval=_MAINTENANCE_WRITE_INTERVAL,
+        ),
+        SnapmakerSensorEntityDescription(
+            key=f"{key}_filament_total",
+            name=f"T{index} Filament Total",
+            icon="mdi:printer-3d-nozzle-outline",
+            device_class=SensorDeviceClass.DISTANCE,
+            native_unit_of_measurement=UnitOfLength.MILLIMETERS,
+            suggested_unit_of_measurement=UnitOfLength.METERS,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=_maintenance_value(key, FILAMENT_MM),
+            min_update_interval=_MAINTENANCE_WRITE_INTERVAL,
+        ),
+    ]
+
+
+PART_FAN_RUN_TIME_SENSOR = SnapmakerSensorEntityDescription(
+    key="part_fan_run_time",
+    translation_key="part_fan_run_time",
+    icon="mdi:fan-clock",
+    device_class=SensorDeviceClass.DURATION,
+    native_unit_of_measurement=UnitOfTime.SECONDS,
+    suggested_unit_of_measurement=UnitOfTime.HOURS,
+    state_class=SensorStateClass.TOTAL_INCREASING,
+    entity_category=EntityCategory.DIAGNOSTIC,
+    value_fn=_maintenance_value(PART_FAN, RUN_SECONDS),
+    min_update_interval=_MAINTENANCE_WRITE_INTERVAL,
+)
+
 
 EXCLUDE_OBJECT_SENSOR = SnapmakerSensorEntityDescription(
     key="current_object",

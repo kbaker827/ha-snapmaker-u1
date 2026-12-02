@@ -9,6 +9,8 @@ CONF_PORT = "port"
 CONF_API_KEY = "api_key"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_TEMPERATURE_UNIT = "temperature_unit"
+# Printer serial number: recognises a discovered printer at a new address
+CONF_SERIAL = "serial_number"
 # Config entries are printers unless entry_type says otherwise. A BIQU
 # PopStatus light bar is its own entry, linked to a printer entry.
 CONF_ENTRY_TYPE = "entry_type"

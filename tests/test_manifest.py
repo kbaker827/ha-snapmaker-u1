@@ -53,3 +53,14 @@ def test_manifest_does_not_list_home_assistant_core_requirements():
     requirements = _load(MANIFEST_PATH)["requirements"]
 
     assert not [r for r in requirements if r.split(">")[0].split("=")[0] == "aiohttp"]
+
+
+def test_manifest_discovers_u1_over_mdns():
+    # Snapmaker's Moonraker advertises _snapmaker._tcp with machine_type
+    # "Snapmaker U1"; hassfest wants matcher values in lower case.
+    assert _load(MANIFEST_PATH)["zeroconf"] == [
+        {
+            "type": "_snapmaker._tcp.local.",
+            "properties": {"machine_type": "snapmaker u1*"},
+        }
+    ]

@@ -57,7 +57,11 @@ from .const import (
     WS_NOTIFY_SPOOLMAN_STATUS,
     WS_NOTIFY_STATUS_UPDATE,
     WS_NOTIFY_TIMELAPSE_EVENT,
+    ENDPOINT_HISTORY_TOTALS,
+    ENDPOINT_MACHINE_SYSTEM_INFO,
+    WS_METHOD_UPGRADE_CHECK,
 )
+from .firmware import FirmwareUpdateInfo, parse_upgrade_check
 from .thumbnails import pick_thumbnail
 from .models import (
     ChamberDeviceData,
@@ -68,6 +72,7 @@ from .models import (
     FilamentSensor,
     GcodeMove,
     HeaterBedData,
+    HistoryTotals,
     IdleTimeout,
     PrintStats,
     SnapmakerPrinterData,
@@ -158,6 +163,24 @@ REQUEST_TIMEOUT = 10
 # With the short limit those commands were reported as failed while the
 # printer carried them out.
 COMMAND_TIMEOUT = 600
+
+
+def _product_info(data: Any) -> dict[str, Any] | None:
+    """Snapmaker's product_info from a /machine/system_info reply."""
+    if not isinstance(data, dict):
+        return None
+    result = data.get("result")
+    info = result.get("system_info") if isinstance(result, dict) else None
+    product = info.get("product_info") if isinstance(info, dict) else None
+    return product if isinstance(product, dict) else None
+
+
+def _serial_number(product: dict[str, Any]) -> str | None:
+    """Serial numbers are compared case-insensitively: keep them upper-case."""
+    serial = product.get("serial_number")
+    if not isinstance(serial, str):
+        return None
+    return serial.strip().upper() or None
 
 
 class SnapmakerClient:
@@ -391,6 +414,7 @@ class SnapmakerClient:
         try:
             await self._fetch_printer_info()
             await self._fetch_components()
+            await self._fetch_system_info()
             await self._discover_dynamic_objects()
             await self._discover_webcams()
             await self._fetch_printer_state()
@@ -675,8 +699,110 @@ class SnapmakerClient:
         except Exception as exc:  # noqa: BLE001
             _LOGGER.debug("Could not read Moonraker components: %s", exc)
 
+    async def _fetch_system_info(self) -> None:
+        """Firmware version and serial number from Snapmaker's product info."""
+        try:
+            data = await self._get(ENDPOINT_MACHINE_SYSTEM_INFO)
+        except SnapmakerAuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Could not read the system info: %s", exc)
+            return
+        product = _product_info(data)
+        if product is None:
+            return
+        version = product.get("firmware_version")
+        if isinstance(version, str) and version and version != "0.0.0":
+            self._data.product_firmware_version = version
+        self._data.serial_number = _serial_number(product)
+
+    @property
+    def has_history(self) -> bool:
+        return "history" in self._components
+
+    async def fetch_history_totals(self) -> bool:
+        """Refresh Moonraker's job totals. True if they changed."""
+        if not self.has_history:
+            return False
+        try:
+            data = await self._get(ENDPOINT_HISTORY_TOTALS)
+        except Exception as exc:  # noqa: BLE001
+            _LOGGER.debug("Could not read the history totals: %s", exc)
+            return False
+        totals = data.get("result", {}).get("job_totals")
+        if not isinstance(totals, dict):
+            return False
+
+        def number(key: str) -> float:
+            value = totals.get(key)
+            return float(value) if isinstance(value, (int, float)) else 0.0
+
+        new = HistoryTotals(
+            total_jobs=int(number("total_jobs")),
+            total_time=number("total_time"),
+            total_print_time=number("total_print_time"),
+            total_filament_used=number("total_filament_used"),
+            longest_job=number("longest_job"),
+            longest_print=number("longest_print"),
+        )
+        if new == self._data.history_totals:
+            return False
+        self._data.history_totals = new
+        return True
+
+    async def _ws_request(
+        self,
+        method: str,
+        params: dict | None = None,
+        timeout: float = 15,
+        *,
+        with_req_id: bool = False,
+    ) -> Any:
+        """Send a JSON-RPC request over the WebSocket and wait for its result.
+
+        For methods Moonraker only accepts over the WebSocket. Raises
+        ConnectionError when it isn't connected, RuntimeError when the printer
+        answers with an error, and asyncio.TimeoutError.
+        """
+        ws = self._ws
+        if ws is None or ws.closed:
+            raise ConnectionError("WebSocket not connected")
+        req_id = self._next_id()
+        params = dict(params or {})
+        if with_req_id:
+            # Snapmaker's repeater forwards these to its system service and
+            # wants the request ID repeated in the parameters.
+            params["req_id"] = req_id
+        future: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._pending_requests[req_id] = future
+        try:
+            await ws.send_str(
+                json.dumps(
+                    {"jsonrpc": "2.0", "method": method, "params": params, "id": req_id}
+                )
+            )
+            return await asyncio.wait_for(future, timeout)
+        finally:
+            self._pending_requests.pop(req_id, None)
+
+    async def check_firmware_update(self) -> FirmwareUpdateInfo | None:
+        """Ask the printer whether Snapmaker has newer firmware.
+
+        Only works while the printer is signed in to Snapmaker Cloud; the
+        printer's own system service does the check. None when the answer
+        can't be read.
+        """
+        result = await self._ws_request(
+            WS_METHOD_UPGRADE_CHECK, timeout=20, with_req_id=True
+        )
+        info = parse_upgrade_check(result)
+        if info is None:
+            _LOGGER.debug("Unreadable firmware update check result: %r", result)
+        return info
+
     async def _fetch_component_state(self) -> None:
         """Spoolman active spool and timelapse settings, if available."""
+        await self.fetch_history_totals()
         if self.has_spoolman:
             try:
                 data = await self._get(ENDPOINT_SPOOLMAN_SPOOL_ID)
@@ -864,7 +990,7 @@ class SnapmakerClient:
         if "result" in msg:
             # Response to a previous request (e.g., subscription ack)
             result = msg["result"]
-            if isinstance(result, dict) and "status" in result:
+            if isinstance(result, dict) and isinstance(result.get("status"), dict):
                 await self._process_status(result["status"])
             req_id = msg.get("id")
             if req_id and req_id in self._pending_requests:
@@ -921,8 +1047,10 @@ class SnapmakerClient:
                 await self._notify_callbacks()
 
         elif method == WS_NOTIFY_HISTORY_CHANGED:
-            # A print just finished; refresh state and file list
+            # A print just finished; refresh state, totals and file list
             await self._fetch_printer_state()
+            if await self.fetch_history_totals():
+                await self._notify_callbacks()
             await self.fetch_file_list()
             self._schedule_timelapse_refresh()
 
@@ -1716,6 +1844,28 @@ class SnapmakerClient:
     ) -> bool:
         """Return True if the Moonraker API is reachable and accepts the key."""
         return await cls.async_check_connection(host, port, api_key) == CONNECTION_OK
+
+    @classmethod
+    async def async_read_serial(cls, host: str, port: int = 80) -> str | None:
+        """The serial number a printer reports, asked without an API key.
+
+        Used before following a printer to a new address: nothing secret is
+        sent to the new address. None when it can't be read.
+        """
+        base = f"http://{host}" if port == 80 else f"http://{host}:{port}"
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    f"{base}{ENDPOINT_MACHINE_SYSTEM_INFO}",
+                    timeout=aiohttp.ClientTimeout(total=8),
+                ) as resp:
+                    if resp.status != 200:
+                        return None
+                    data = await resp.json(content_type=None)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+            return None
+        product = _product_info(data)
+        return _serial_number(product) if product else None
 
     @classmethod
     async def async_check_connection(

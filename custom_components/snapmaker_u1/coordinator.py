@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -26,10 +27,19 @@ from .const import (
 )
 from .helpers import schedule_entry_reload
 from .pysnapmaker.client import SnapmakerAuthError, SnapmakerClient
-from .pysnapmaker.const import PRINT_STATE_EVENTS
+from .maintenance import MaintenanceTracker
+from .pysnapmaker.const import (
+    EVENT_FIRST_LAYER_COMPLETE,
+    EVENT_FIRST_LAYER_STARTED,
+    PRINT_STATE_EVENTS,
+    STATE_PRINTING,
+)
 from .pysnapmaker.models import SnapmakerPrinterData
 
 _LOGGER = logging.getLogger(__name__)
+
+# How often the usage counters are brought up to date while connected
+MAINTENANCE_TICK = timedelta(seconds=30)
 
 
 class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]):
@@ -48,6 +58,10 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         self.entry = entry
         self._client: SnapmakerClient | None = None
         self._last_print_state: str | None = None
+        # Layer seen on the previous update (None until setup)
+        self._last_layer: int | None = None
+        self.maintenance = MaintenanceTracker(hass, entry.entry_id)
+        self._unsub_maintenance_tick: Any = None
 
     # ------------------------------------------------------------------
     # Setup / teardown
@@ -58,6 +72,7 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         host = self.entry.data[CONF_HOST]
         port = self.entry.data.get(CONF_PORT, DEFAULT_PORT)
         api_key = self.entry.data.get(CONF_API_KEY) or None
+        await self.maintenance.async_load()
 
         self._client = SnapmakerClient(host=host, port=port, api_key=api_key)
 
@@ -77,13 +92,32 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         # after (re)loading doesn't fire print_complete/print_started for a
         # print that finished or started before Home Assistant was watching.
         self._last_print_state = self._client.data.print_stats.state
+        self._last_layer = self._client.data.print_stats.current_layer
+        self.maintenance.update(self._client.data)
 
         # Seed coordinator with initial data so entities get values immediately
         self.async_set_updated_data(self._client.data)
 
         # Start WebSocket (reconnects automatically in the background)
         await self._client.async_start()
+        # Moonraker only pushes fields that change: a steady heater or fan
+        # can go quiet for minutes, so keep the usage counters ticking.
+        self._unsub_maintenance_tick = async_track_time_interval(
+            self.hass, self._maintenance_tick, MAINTENANCE_TICK
+        )
         return True
+
+    @callback
+    def _maintenance_tick(self, _now: Any = None) -> None:
+        if self._client is not None and self._client.connected:
+            self._update_maintenance(self._client.data)
+
+    def _update_maintenance(self, data: SnapmakerPrinterData) -> None:
+        """Count usage; a bug here mustn't stop events or entity updates."""
+        try:
+            self.maintenance.update(data)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("Could not update the maintenance counters")
 
     def _schedule_reload(self) -> None:
         """Reload the entry so entities match the printer's objects."""
@@ -99,6 +133,10 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         if self._client:
             self._client.remove_callback(self._async_push_update)
             await self._client.async_stop()
+        if self._unsub_maintenance_tick is not None:
+            self._unsub_maintenance_tick()
+            self._unsub_maintenance_tick = None
+        await self.maintenance.async_save_now()
         parent_shutdown = getattr(super(), "async_shutdown", None)
         if parent_shutdown is not None:  # Home Assistant 2024.2+
             await parent_shutdown()
@@ -109,7 +147,9 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
 
     async def _async_push_update(self, data: SnapmakerPrinterData) -> None:
         """Called by the WebSocket client when new data arrives."""
+        self._update_maintenance(data)
         await self._fire_print_state_events(data)
+        self._fire_layer_events(data)
         self.async_set_updated_data(data)
 
     async def _async_update_data(self) -> SnapmakerPrinterData:
@@ -124,6 +164,12 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
                 raise ConfigEntryAuthFailed(str(exc)) from exc
             except Exception as exc:
                 raise UpdateFailed(f"HTTP poll failed: {exc}") from exc
+            # While the WebSocket is down, polls are the only updates: keep
+            # counting and keep the print/layer events in step.
+            data = self._client.data
+            self._update_maintenance(data)
+            await self._fire_print_state_events(data)
+            self._fire_layer_events(data)
         return self._client.data
 
     # ------------------------------------------------------------------
@@ -141,9 +187,30 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         if event_name is None:
             return
 
+        self._fire_event(event_name, data)
+
+    def _fire_layer_events(self, data: SnapmakerPrinterData) -> None:
+        """Fire events when the first layer starts and when it's done.
+
+        The first layer starting marks the end of heating and probing; the
+        second one starting means the first layer is down. Needs a slicer that
+        reports layers (SET_PRINT_STATS_INFO, as the U1 profiles do).
+        """
+        layer = data.print_stats.current_layer or 0
+        previous = self._last_layer
+        self._last_layer = layer
+        if previous is None or data.print_stats.state != STATE_PRINTING:
+            return
+        if previous < 1 <= layer:
+            self._fire_event(EVENT_FIRST_LAYER_STARTED, data)
+        if previous < 2 <= layer:
+            self._fire_event(EVENT_FIRST_LAYER_COMPLETE, data)
+
+    def _fire_event(self, event_name: str, data: SnapmakerPrinterData) -> None:
+        """Fire one of the integration's events for this printer."""
         event_data: dict[str, Any] = {
             "entry_id": self.entry.entry_id,
-            "state": new_state,
+            "state": data.print_stats.state,
             "filename": data.print_stats.filename,
         }
 
@@ -155,7 +222,7 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
             event_data["device_id"] = device.id
 
         self.hass.bus.async_fire(event_name, event_data)
-        _LOGGER.debug("Fired event %s (state=%s)", event_name, new_state)
+        _LOGGER.debug("Fired event %s (state=%s)", event_name, event_data["state"])
 
     # ------------------------------------------------------------------
     # Convenience accessors for entities

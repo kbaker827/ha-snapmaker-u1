@@ -5,7 +5,7 @@ Home Assistant custom integration for the Snapmaker U1 3D printer (Klipper/Moonr
 ## Layout
 
 - `custom_components/snapmaker_u1/` — the integration code
-- `tests/` — pytest suite (~90 tests)
+- `tests/` — pytest suite (~150 tests)
 - `docs/` — documentation
 - `brand/` — integration icon/logo assets
 - `.github/workflows/` — CI: hassfest, HACS validation, pytest

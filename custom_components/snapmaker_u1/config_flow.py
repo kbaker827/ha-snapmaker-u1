@@ -1,6 +1,7 @@
 """Config flow for the Snapmaker U1 integration."""
 from __future__ import annotations
 
+import ipaddress
 import logging
 from collections.abc import Mapping
 from typing import Any
@@ -24,6 +25,7 @@ from .const import (
     CONF_PORT,
     CONF_PRINTER_ENTRY_ID,
     CONF_SCAN_INTERVAL,
+    CONF_SERIAL,
     CONF_TEMPERATURE_UNIT,
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
@@ -63,6 +65,32 @@ _ACCESSORY_NAMES = {ENTRY_TYPE_POPSTATUS: "PopStatus", ENTRY_TYPE_POPKNOMI: "Pop
 
 def _accessory_unique_id(kind: str, host: str) -> str:
     return f"{kind}_{host.strip().lower()}"
+
+
+# mDNS "machine_type" of a U1 (Snapmaker's Moonraker advertises
+# _snapmaker._tcp, which other Snapmaker machines may use too)
+_U1_MACHINE_TYPE = "snapmaker u1"
+
+
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _discovered_address(discovery_info: Any) -> str | None:
+    """IPv4 address of a discovered printer.
+
+    The printer also lists its address in the "ip" property; prefer the
+    address the announcement came from, unless that's IPv6.
+    """
+    host = str(getattr(discovery_info, "host", "") or "")
+    if host and ":" not in host:
+        return host
+    ip = str(discovery_info.properties.get("ip") or "")
+    return ip or None
 
 
 def _connection_error(result: str) -> str:
@@ -165,6 +193,114 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
             )
         return vol.Schema(fields)
+
+    async def async_step_zeroconf(self, discovery_info: Any) -> FlowResult:
+        """A U1 announced itself on the network (_snapmaker._tcp)."""
+        props = discovery_info.properties
+        if not str(props.get("machine_type", "")).lower().startswith(_U1_MACHINE_TYPE):
+            return self.async_abort(reason="not_snapmaker_u1")
+        host = _discovered_address(discovery_info)
+        if host is None:
+            return self.async_abort(reason="cannot_connect")
+        serial = str(props.get("sn") or "").upper() or None
+
+        for entry in self._async_current_entries(include_ignore=False):
+            if is_accessory_entry(entry):
+                continue
+            if serial and str(entry.data.get(CONF_SERIAL) or "").upper() == serial:
+                if await self._async_should_follow(entry, host, serial):
+                    return self._async_follow_new_address(entry, host)
+                return self.async_abort(reason="already_configured")
+            if entry.data.get(CONF_HOST) == host:
+                if serial and not entry.data.get(CONF_SERIAL):
+                    # Learn the serial so a later address change is followed.
+                    self.hass.config_entries.async_update_entry(
+                        entry, data={**entry.data, CONF_SERIAL: serial}
+                    )
+                return self.async_abort(reason="already_configured")
+
+        await self.async_set_unique_id(_printer_unique_id(host, DEFAULT_PORT))
+        self._abort_if_unique_id_configured()
+        name = str(props.get("device_name") or "") or "Snapmaker U1"
+        self._discovered = {CONF_HOST: host, CONF_SERIAL: serial, "name": name}
+        self.context["title_placeholders"] = {"name": f"{name} ({host})"}
+        return await self.async_step_zeroconf_confirm()
+
+    async def _async_should_follow(
+        self, entry: ConfigEntry, host: str, serial: str
+    ) -> bool:
+        """Whether a known printer announced at a new address should be followed.
+
+        mDNS isn't authenticated, so the entry only moves when:
+        - it was set up by IP (an entry set up by hostname keeps its hostname);
+        - it has no API key, which would otherwise be sent to whoever
+          announced the serial (with a key, reconfigure the entry instead);
+        - the new address itself reports the same serial number.
+        """
+        current = str(entry.data.get(CONF_HOST, ""))
+        if current == host or not _is_ip_address(current):
+            return False
+        if entry.data.get(CONF_API_KEY):
+            _LOGGER.info(
+                "Snapmaker U1 %s was announced at %s; it has an API key, so it "
+                "isn't moved automatically. Reconfigure it to use the new address",
+                entry.title,
+                host,
+            )
+            return False
+        port = entry.data.get(CONF_PORT, DEFAULT_PORT)
+        reported = await SnapmakerClient.async_read_serial(host, port)
+        if reported != serial:
+            _LOGGER.debug(
+                "%s announced serial %s but reports %s; not following",
+                host,
+                serial,
+                reported,
+            )
+            return False
+        return True
+
+    @callback
+    def _async_follow_new_address(self, entry: ConfigEntry, host: str) -> FlowResult:
+        port = entry.data.get(CONF_PORT, DEFAULT_PORT)
+        unique_id = _printer_unique_id(host, port)
+        changes: dict[str, Any] = {"data": {**entry.data, CONF_HOST: host}}
+        if not any(
+            e.unique_id == unique_id and e.entry_id != entry.entry_id
+            for e in self.hass.config_entries.async_entries(DOMAIN)
+        ):
+            changes["unique_id"] = unique_id
+        if entry.title == f"Snapmaker U1 ({entry.data.get(CONF_HOST)})":
+            changes["title"] = f"Snapmaker U1 ({host})"
+        _LOGGER.info(
+            "Snapmaker U1 %s moved from %s to %s", entry.title, entry.data.get(CONF_HOST), host
+        )
+        return self._async_update_and_finish(entry, "already_configured", **changes)
+
+    async def async_step_zeroconf_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Confirm adding a discovered printer (and ask for a key if it needs one)."""
+        errors: dict[str, str] = {}
+        host = self._discovered[CONF_HOST]
+        if user_input is not None:
+            api_key = user_input.get(CONF_API_KEY, "").strip() or None
+            result = await SnapmakerClient.async_check_connection(
+                host, DEFAULT_PORT, api_key
+            )
+            if result == CONNECTION_OK:
+                data = {CONF_HOST: host, CONF_PORT: DEFAULT_PORT, CONF_API_KEY: api_key}
+                if self._discovered[CONF_SERIAL]:
+                    data[CONF_SERIAL] = self._discovered[CONF_SERIAL]
+                return self.async_create_entry(title=f"Snapmaker U1 ({host})", data=data)
+            errors["base"] = _connection_error(result)
+
+        return self.async_show_form(
+            step_id="zeroconf_confirm",
+            data_schema=vol.Schema({vol.Optional(CONF_API_KEY, default=""): str}),
+            errors=errors,
+            description_placeholders={"name": self._discovered["name"], "host": host},
+        )
 
     async def async_step_printer(
         self, user_input: dict[str, Any] | None = None

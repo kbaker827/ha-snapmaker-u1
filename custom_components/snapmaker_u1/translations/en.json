@@ -1,6 +1,14 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
+      "zeroconf_confirm": {
+        "title": "Snapmaker U1 found",
+        "description": "Add {name} at {host}? Leave the API key blank if your printer uses the default trusted LAN client configuration.",
+        "data": {
+          "api_key": "API Key (optional)"
+        }
+      },
       "user": {
         "title": "Add to Snapmaker U1",
         "description": "What would you like to add?",
@@ -77,7 +85,9 @@
     "abort": {
       "already_configured": "This device is already configured.",
       "reauth_successful": "The API key was updated.",
-      "reconfigure_successful": "The settings were updated."
+      "reconfigure_successful": "The settings were updated.",
+      "not_snapmaker_u1": "This Snapmaker device is not a U1.",
+      "cannot_connect": "The printer didn't announce an IPv4 address."
     }
   },
   "options": {
@@ -148,7 +158,13 @@
       "top_cover_filter_life": { "name": "Top Cover Filter Life" },
       "top_cover_circulation_rpm": { "name": "Top Cover Circulation Fan RPM" },
       "current_object": { "name": "Current object" },
-      "last_timelapse": { "name": "Last timelapse" }
+      "last_timelapse": { "name": "Last timelapse" },
+      "total_prints": { "name": "Total prints" },
+      "total_print_time": { "name": "Total print time" },
+      "total_job_time": { "name": "Total job time" },
+      "total_filament_used": { "name": "Total filament used" },
+      "longest_print": { "name": "Longest print" },
+      "part_fan_run_time": { "name": "Part fan run time" }
     },
     "binary_sensor": {
       "printer_ready": { "name": "Printer Ready" },
@@ -238,6 +254,9 @@
     },
     "light": {
       "popstatus_light": { "name": "Light" }
+    },
+    "update": {
+      "firmware": { "name": "Firmware" }
     }
   },
   "device_automation": {
@@ -246,7 +265,9 @@
       "print_complete": "Print complete",
       "print_failed": "Print failed",
       "print_paused": "Print paused",
-      "print_cancelled": "Print cancelled"
+      "print_cancelled": "Print cancelled",
+      "first_layer_started": "First layer started",
+      "first_layer_complete": "First layer complete"
     }
   },
   "services": {

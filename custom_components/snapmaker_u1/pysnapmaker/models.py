@@ -188,6 +188,18 @@ class Webcam:
 
 
 @dataclass
+class HistoryTotals:
+    """Lifetime job totals kept by Moonraker's [history] component."""
+
+    total_jobs: int = 0
+    total_time: float = 0.0  # seconds, including heating and pauses
+    total_print_time: float = 0.0  # seconds actually printing
+    total_filament_used: float = 0.0  # mm
+    longest_job: float = 0.0  # seconds
+    longest_print: float = 0.0  # seconds
+
+
+@dataclass
 class ExcludeObjectData:
     """Klipper ``exclude_object``: the labelled objects of the current print."""
 
@@ -258,6 +270,12 @@ class SnapmakerPrinterData:
     # Printer identity (from /printer/info)
     printer_name: str = "Snapmaker U1"
     firmware_version: str = ""
+    # From /machine/system_info "product_info" (Snapmaker's Moonraker)
+    product_firmware_version: Optional[str] = None
+    serial_number: Optional[str] = None
+
+    # Moonraker job history totals (None when [history] isn't loaded)
+    history_totals: Optional[HistoryTotals] = None
 
     # Work-light optimistic state
     work_light_on: bool = False
