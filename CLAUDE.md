@@ -5,7 +5,7 @@ Home Assistant custom integration for the Snapmaker U1 3D printer (Klipper/Moonr
 ## Layout
 
 - `custom_components/snapmaker_u1/` — the integration code
-- `tests/` — pytest suite (~240 tests)
+- `tests/` — pytest suite (~300 tests)
 - `docs/` — documentation
 - `brand/` — integration icon/logo assets
 - `.github/workflows/` — CI: hassfest, HACS validation, pytest
@@ -25,7 +25,8 @@ Home Assistant custom integration for the Snapmaker U1 3D printer (Klipper/Moonr
 - Keep the `stream` dependency declared in the manifest so the RTSP camera works on installs without `default_config`.
 - A rejected API key (HTTP 401 from Moonraker) raises `ConfigEntryAuthFailed` at setup and during fallback polling, and the reauth flow asks for a new key. HTTP 403 stays an ordinary error — Moonraker uses it for problems a new key cannot fix.
 - Entity commands (button/number/switch/select) raise `HomeAssistantError` when a printer command fails or the printer is not connected. Never log-and-report-success. Update entity state only after the command succeeds.
-- Snapmaker-only Klipper objects (machine state, defect detection, RFID, feeders, cavity fan, print preferences) are parsed in `pysnapmaker/snapmaker_status.py`, not in the already-large `client.py`; their entities live in `definitions_firmware.py` and `firmware_controls.py`.
+- Snapmaker-only Klipper objects (machine state, defect detection, RFID, feeders, cavity fan, print preferences) are parsed in `pysnapmaker/snapmaker_status.py` (bed mesh, timelapse, tangle factor, host load, cloud downloads in `pysnapmaker/extras_status.py`), not in the already-large `client.py`; their entities live in `definitions_firmware.py` and `firmware_controls.py`.
+- `tests/test_platform_setup.py` runs every platform's `async_setup_entry` against a fully featured U1 and reads every entity's state; add new objects to its `OBJECTS`/`STATUS` when adding entities.
 - Integration services do the same through `_run_command` in `__init__.py`: `ValueError` becomes `ServiceValidationError`, anything else `HomeAssistantError`.
 - Printer entity unique IDs and the device identifier use the config entry ID (`unique_id_prefix`, `printer_device_identifier` in `const.py`), never the host: a new IP address must not orphan entities. Entries older than 1.2 are migrated in `async_migrate_entry`.
 - Config flows that change a loaded entry save with `_async_update_and_finish`, not `async_update_reload_and_abort`: the entry's update listener already reloads it, and Home Assistant stops allowing the double reload in 2026.12.

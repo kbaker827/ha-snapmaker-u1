@@ -307,6 +307,28 @@ class HostStats:
     last_job: Optional[str] = None  # file name
     last_job_status: Optional[str] = None  # completed / cancelled / error ...
     last_job_end: Optional[float] = None  # Unix time
+    cpu_usage: Optional[float] = None  # %
+    memory_usage: Optional[float] = None  # % of RAM in use
+
+
+@dataclass
+class BedMesh:
+    """The active Klipper bed mesh."""
+
+    profile: Optional[str] = None
+    range: Optional[float] = None  # mm, highest minus lowest point
+    points: int = 0
+
+
+@dataclass
+class CloudDownload:
+    """A file the printer downloads from the Snapmaker app or cloud."""
+
+    state: str = "idle"  # downloading / extracting / ready / error / cancel ...
+    percent: Optional[float] = None
+    path: Optional[str] = None
+    auto_start: bool = False
+    message: Optional[str] = None
 
 
 @dataclass
@@ -408,6 +430,12 @@ class SnapmakerPrinterData:
     feeders: dict[int, FeederChannel] = field(default_factory=dict)
     spool_tags: dict[int, SpoolTag] = field(default_factory=dict)
     host: HostStats = field(default_factory=HostStats)
+    bed_mesh: Optional[BedMesh] = None
+    # The printer's own timelapse (None when it has no timelapse object)
+    timelapse_recording: Optional[bool] = None
+    # Tangle detection factor per nozzle {0: 1.0, ...}
+    tangle_factors: dict[int, float] = field(default_factory=dict)
+    cloud_download: Optional[CloudDownload] = None
 
     # Work-light optimistic state
     work_light_on: bool = False

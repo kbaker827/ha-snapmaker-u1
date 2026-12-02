@@ -17,7 +17,12 @@ from homeassistant.components.number import (
     RestoreNumber,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature, UnitOfTime, PERCENTAGE
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfTemperature,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -32,6 +37,8 @@ from .pysnapmaker.const import (
     PANDA_BREATH_DRY_TEMP_MAX,
     PANDA_BREATH_OBJECT,
 )
+from .maintenance import extruder_key
+from .pysnapmaker import extras_status as ex
 from .pysnapmaker.snapmaker_status import CAVITY_FAN_OBJECT
 from .sensor import SnapmakerBaseEntity
 
@@ -63,6 +70,24 @@ CAVITY_FAN_NUMBER = SnapmakerNumberEntityDescription(
     set_fn=lambda client, v: client.set_cavity_fan(v),
     available_fn=lambda coordinator: coordinator.data.is_ready,
 )
+
+def tangle_factor_number(index: int) -> SnapmakerNumberEntityDescription:
+    """Tangle detection factor of nozzle T<index>: higher waits for more
+    filament slip before stopping (fewer false alarms, later detection)."""
+    return SnapmakerNumberEntityDescription(
+        key=f"{extruder_key(index)}_tangle_factor",
+        name=f"T{index} Tangle Detection Factor",
+        icon="mdi:knot",
+        entity_category=EntityCategory.CONFIG,
+        native_min_value=ex.TANGLE_FACTOR_MIN,
+        native_max_value=ex.TANGLE_FACTOR_MAX,
+        native_step=0.1,
+        mode=NumberMode.BOX,
+        value_fn=lambda coordinator: coordinator.data.tangle_factors.get(index),
+        set_fn=lambda client, v: client.set_tangle_factor(index, v),
+        available_fn=lambda coordinator: coordinator.data.is_ready,
+    )
+
 
 # ---------------------------------------------------------------------------
 # Static number entities (not per-extruder)
@@ -212,6 +237,9 @@ async def async_setup_entry(
         entities.append(
             SnapmakerExtruderNumberEntity(coordinator, desc, extruder_key, label)
         )
+        # Tangle detection factor (Snapmaker filament_entangle_detect)
+        if coordinator.client and coordinator.client.has_tangle_sensor(i):
+            entities.append(SnapmakerNumberEntity(coordinator, tangle_factor_number(i)))
 
     # Chamber heater targets (Panda Breath / DragonBreath); 0 turns it off
     heater_keys = coordinator.client.chamber_heater_keys if coordinator.client else []

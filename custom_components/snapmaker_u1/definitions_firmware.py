@@ -13,6 +13,7 @@ from typing import Any
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import (
+    PERCENTAGE,
     EntityCategory,
     UnitOfInformation,
     UnitOfLength,
@@ -24,6 +25,7 @@ from .definitions import (
     SnapmakerSensorEntityDescription,
 )
 from .maintenance import extruder_key
+from .pysnapmaker import extras_status as ex
 from .pysnapmaker import snapmaker_status as sm
 from .pysnapmaker.const import STATE_ERROR
 
@@ -141,6 +143,103 @@ HOST_SENSORS: list[SnapmakerSensorEntityDescription] = [
 ]
 
 
+# Klipper idle_timeout states
+IDLE_STATES = ["Idle", "Printing", "Ready"]
+
+
+def _has(coordinator, name: str) -> bool:
+    return bool(coordinator.client and coordinator.client.has_object(name))
+
+
+def _cloud_download_attrs(self) -> dict[str, Any]:
+    download = _data(self).cloud_download
+    if download is None:
+        return {}
+    return {
+        "percent": download.percent,
+        "file": download.path,
+        "auto_start": download.auto_start,
+        "message": download.message,
+    }
+
+
+def _bed_mesh_attrs(self) -> dict[str, Any]:
+    mesh = _data(self).bed_mesh
+    if mesh is None:
+        return {}
+    return {"profile": mesh.profile, "points": mesh.points}
+
+
+EXTRA_SENSORS: list[SnapmakerSensorEntityDescription] = [
+    SnapmakerSensorEntityDescription(
+        key="display_message",
+        name="Display Message",
+        icon="mdi:message-text-outline",
+        # M117 text; unknown while there is none
+        value_fn=lambda self: (_data(self).display_message or "")[:_MAX_STATE_LENGTH] or None,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="idle_state",
+        name="Idle State",
+        icon="mdi:timer-sand",
+        device_class=SensorDeviceClass.ENUM,
+        options=IDLE_STATES,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda self: (
+            _data(self).idle_timeout.state
+            if _data(self).idle_timeout.state in IDLE_STATES
+            else None
+        ),
+    ),
+    SnapmakerSensorEntityDescription(
+        key="cloud_download",
+        name="Cloud Download",
+        icon="mdi:cloud-download-outline",
+        value_fn=lambda self: (
+            _data(self).cloud_download.state if _data(self).cloud_download else "idle"
+        ),
+        extra_attributes_fn=_cloud_download_attrs,
+        # Snapmaker's Moonraker only; its machine state object marks the firmware
+        exists_fn=lambda coordinator: _has(coordinator, sm.MACHINE_STATE_OBJECT),
+    ),
+    SnapmakerSensorEntityDescription(
+        key="host_cpu_usage",
+        name="CPU Usage",
+        icon="mdi:cpu-64-bit",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda self: _data(self).host.cpu_usage,
+        available_fn=lambda self: _data(self).host.cpu_usage is not None,
+        min_update_interval=60,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="host_memory_usage",
+        name="Memory Usage",
+        icon="mdi:memory",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda self: _data(self).host.memory_usage,
+        available_fn=lambda self: _data(self).host.memory_usage is not None,
+        min_update_interval=60,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="bed_mesh_range",
+        name="Bed Mesh Range",
+        icon="mdi:grid",
+        device_class=SensorDeviceClass.DISTANCE,
+        native_unit_of_measurement=UnitOfLength.MILLIMETERS,
+        suggested_display_precision=3,
+        state_class=SensorStateClass.MEASUREMENT,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda self: getattr(_data(self).bed_mesh, "range", None),
+        extra_attributes_fn=_bed_mesh_attrs,
+        exists_fn=lambda coordinator: _has(coordinator, ex.BED_MESH_OBJECT),
+    ),
+]
+
+
 def _extruder(self, key: str):
     return _data(self).extruders.get(key)
 
@@ -227,6 +326,15 @@ def feeder_problem_sensor(index: int) -> SnapmakerBinarySensorEntityDescription:
             "error": getattr(_data(self).feeders.get(index), "error", None)
         },
     )
+
+
+TIMELAPSE_RECORDING_SENSOR = SnapmakerBinarySensorEntityDescription(
+    key="timelapse_recording",
+    name="Timelapse Recording",
+    icon="mdi:camera-timer",
+    value_fn=lambda self: _data(self).timelapse_recording,
+    exists_fn=lambda coordinator: _has(coordinator, ex.TIMELAPSE_OBJECT),
+)
 
 
 RECOVERABLE_PRINT_SENSOR = SnapmakerBinarySensorEntityDescription(

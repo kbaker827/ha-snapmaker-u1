@@ -19,7 +19,11 @@ from .definitions import (
     SnapmakerBinarySensorEntityDescription,
     chamber_device_binary_sensors,
 )
-from .definitions_firmware import RECOVERABLE_PRINT_SENSOR, feeder_problem_sensor
+from .definitions_firmware import (
+    RECOVERABLE_PRINT_SENSOR,
+    TIMELAPSE_RECORDING_SENSOR,
+    feeder_problem_sensor,
+)
 from .popstatus_entity import PopStatusEntity, get_popstatus
 from .pysnapmaker.popstatus import PopStatusClient
 from .sensor import SnapmakerBaseEntity
@@ -41,7 +45,11 @@ async def async_setup_entry(
 
     entities: list[BinarySensorEntity] = [
         SnapmakerBinarySensor(coordinator, description)
-        for description in [*PRINTER_BINARY_SENSORS, RECOVERABLE_PRINT_SENSOR]
+        for description in [
+            *PRINTER_BINARY_SENSORS,
+            RECOVERABLE_PRINT_SENSOR,
+            TIMELAPSE_RECORDING_SENSOR,
+        ]
         if description.exists_fn(coordinator)
     ]
     # Filament feeder faults (Snapmaker feeder modules)
