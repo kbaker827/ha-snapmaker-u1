@@ -59,6 +59,28 @@ class SnapmakerBinarySensorEntityDescription(BinarySensorEntityDescription):
 # Printer sensors
 # ---------------------------------------------------------------------------
 
+def print_eta_calc(self):
+    time_remaining = self.coordinator.data.time_remaining
+    if time_remaining is None:
+        return None
+    new_eta = dt_util.utcnow() + timedelta(seconds=time_remaining)
+    new_eta = new_eta.replace(microsecond=0)
+
+    if time_remaining > 3600:
+        adjust_at = 300
+    elif time_remaining > 600:
+        adjust_at = 60
+    else:
+        adjust_at = 30
+
+    # See what the current eta is, and only if it's changed by more than 60 seconds, update it
+    current_eta = getattr(self, "_current_eta", None)
+    if current_eta is None or abs((new_eta - current_eta).total_seconds()) > adjust_at:
+        self._current_eta = new_eta
+        return new_eta
+    return current_eta
+
+
 PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
     SnapmakerSensorEntityDescription(
         key="print_state",
@@ -135,14 +157,7 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         translation_key="print_eta",
         device_class=SensorDeviceClass.TIMESTAMP,
         icon="mdi:clock-end",
-        value_fn=lambda self: (
-            (
-                dt_util.utcnow()
-                + timedelta(seconds=self.coordinator.data.time_remaining)
-            ).replace(second=0, microsecond=0)
-            if self.coordinator.data.time_remaining is not None
-            else None
-        ),
+        value_fn=print_eta_calc,
         available_fn=lambda self: self.coordinator.data.is_printing
         and self.coordinator.data.time_remaining is not None,
     ),
