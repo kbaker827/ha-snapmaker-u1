@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from email.utils import parsedate_to_datetime
 import logging
+import math
 import re
 import time
 from urllib.parse import urlsplit
@@ -41,10 +43,19 @@ MJPEG_MAX_FRAME_SEARCH = 5 * 1024 * 1024
 JPEG_SOI = b"\xff\xd8"
 JPEG_EOI = b"\xff\xd9"
 
-# Stock firmware camera (monitor.jpg): how long to wait for a fresh frame after
-# camera.start_monitor, and how often to check for one
+# Stock firmware camera (monitor.jpg). Once woken, a U1 rewrites monitor.jpg
+# about 5 times a second (whatever start_monitor's "interval" is) for a few
+# minutes.
+# Give up if no new frame this long after a wake, and look for it this often
 MONITOR_WAIT = 5.0
-MONITOR_POLL_INTERVAL = 0.5
+MONITOR_POLL_INTERVAL = 0.1
+# A frame the printer wrote this many seconds ago or less (by its own clock)
+# means the camera is awake: serve it without waking and waiting
+MONITOR_FRESH = 2
+# While frames are being read, wake the camera again this often to keep it awake
+MONITOR_KEEPALIVE = 60.0
+# Live view: look for a new frame this often, so all ~5 a second get through
+MONITOR_STREAM_INTERVAL = 0.1
 # After every source failed, don't try again for this long (seconds): the
 # card asks for a frame every 2 s, and each attempt walks all the sources.
 FAILURE_BACKOFF = 30.0
@@ -56,6 +67,16 @@ class _CameraFetchError(Exception):
 
 def _looks_like_image(content_type: str, body: bytes) -> bool:
     return content_type.startswith("image/") or body.startswith(JPEG_SOI)
+
+
+def _frame_age(headers) -> float:
+    """Seconds since the printer wrote the file, by the printer's own clock."""
+    try:
+        date = parsedate_to_datetime(headers[aiohttp.hdrs.DATE])
+        modified = parsedate_to_datetime(headers[aiohttp.hdrs.LAST_MODIFIED])
+    except (KeyError, TypeError, ValueError):
+        return math.inf
+    return (date - modified).total_seconds()
 
 
 async def async_setup_entry(
@@ -119,6 +140,8 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         # (kind, url) of the source that last returned an image
         self._working_source: tuple[str, str] | None = None
         self._warned_unavailable = False
+        # time.monotonic() of the last camera.start_monitor (stock firmware)
+        self._monitor_woken = -math.inf
         # One image request at a time; skip tries until this time after all
         # sources failed
         self._image_lock = asyncio.Lock()
@@ -249,11 +272,14 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
                     break
             raise _CameraFetchError("no JPEG frame found in stream")
 
-    async def _monitor_modified(
+    async def _get_monitor(
         self, session: aiohttp.ClientSession, url: str
-    ) -> str | None:
-        """Last-Modified of monitor.jpg, or None if there is none yet."""
-        async with session.head(
+    ) -> tuple[bytes | None, bool]:
+        """monitor.jpg and whether the camera is writing it right now.
+
+        (None, False) if there is no monitor.jpg yet.
+        """
+        async with session.get(
             url,
             headers=self._headers_for(url),
             timeout=aiohttp.ClientTimeout(
@@ -261,30 +287,48 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
             ),
         ) as resp:
             if resp.status != 200:
-                return None
-            return resp.headers.get(aiohttp.hdrs.LAST_MODIFIED)
+                return None, False
+            body = await resp.read()
+            if not _looks_like_image(resp.content_type, body):
+                raise _CameraFetchError(
+                    f"not an image (content-type {resp.content_type!r})"
+                )
+            return body, _frame_age(resp.headers) <= MONITOR_FRESH
 
-    async def _fetch_monitor_frame(
-        self, session: aiohttp.ClientSession, url: str
-    ) -> bytes:
-        """Wake the stock firmware camera and return the frame it writes.
-
-        The stock U1 firmware has no /webcam/ stream. Like the Snapmaker app,
-        send camera.start_monitor over the WebSocket; the printer then writes a
-        new frame to monitor.jpg about once a second for a few minutes. Wait
-        for a frame newer than the request so a stale one is never shown.
-        """
-        before = await self._monitor_modified(session, url)
+    async def _wake_monitor(self) -> None:
         try:
             await self._client.start_camera_monitor()
         except (ConnectionError, aiohttp.ClientError) as exc:
             raise _CameraFetchError(f"can't wake the camera: {exc}") from exc
+        self._monitor_woken = time.monotonic()
+
+    async def _fetch_monitor_frame(
+        self, session: aiohttp.ClientSession, url: str
+    ) -> bytes:
+        """Return a current frame of the stock firmware camera.
+
+        The stock U1 firmware has no /webcam/ stream. Like the Snapmaker app,
+        send camera.start_monitor over the WebSocket; the printer then rewrites
+        monitor.jpg about 5 times a second for a few minutes. While it does,
+        the frame is returned at once and the camera is woken again only every
+        MONITOR_KEEPALIVE seconds. Otherwise wake it and return the first frame
+        written after that, so a stale one is never shown.
+        """
+        before, fresh = await self._get_monitor(session, url)
+        if fresh:
+            if time.monotonic() - self._monitor_woken >= MONITOR_KEEPALIVE:
+                try:
+                    await self._wake_monitor()
+                except _CameraFetchError as exc:
+                    _LOGGER.debug("Could not keep the camera awake: %s", exc)
+            return before
+        await self._wake_monitor()
         deadline = time.monotonic() + MONITOR_WAIT
         while time.monotonic() < deadline:
             await asyncio.sleep(MONITOR_POLL_INTERVAL)
-            modified = await self._monitor_modified(session, url)
-            if modified is not None and modified != before:
-                return await self._fetch_snapshot(session, url)
+            frame, _ = await self._get_monitor(session, url)
+            if frame is not None and frame != before:
+                return frame
         raise _CameraFetchError("the camera did not write a new monitor.jpg")
 
     async def async_camera_image(
@@ -354,7 +398,7 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         stream_url = self._stream_url
         if not stream_url:
             # No MJPEG stream for this camera: stream its snapshots instead
-            return await super().handle_async_mjpeg_stream(request)
+            return await self._stills_stream(request)
         try:
             resp = await session.get(
                 stream_url,
@@ -365,7 +409,7 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
             )
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             _LOGGER.debug("MJPEG stream %s unavailable: %s", stream_url, exc)
-            return await super().handle_async_mjpeg_stream(request)
+            return await self._stills_stream(request)
         try:
             content_type = resp.headers.get(aiohttp.hdrs.CONTENT_TYPE, "")
             if resp.status != 200 or not content_type.startswith("multipart/"):
@@ -375,9 +419,24 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
                     resp.status,
                     content_type,
                 )
-                return await super().handle_async_mjpeg_stream(request)
+                return await self._stills_stream(request)
             return await async_aiohttp_proxy_stream(
                 self._hass, request, resp.content, content_type
             )
         finally:
             resp.release()
+
+    async def _stills_stream(self, request: web.Request) -> web.StreamResponse:
+        """Live view built from still images, when there is no MJPEG stream.
+
+        On stock firmware (monitor.jpg) look for a new frame every
+        MONITOR_STREAM_INTERVAL, so the view runs at the ~5 frames a second
+        the printer writes; other sources keep the usual frame interval.
+        """
+        if self._working_source is None:
+            await self.async_camera_image()  # find out which source works
+        source = self._working_source
+        monitor = source is not None and source[0] == "monitor"
+        return await self.handle_async_still_stream(
+            request, MONITOR_STREAM_INTERVAL if monitor else self.frame_interval
+        )
