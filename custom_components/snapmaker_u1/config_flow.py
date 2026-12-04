@@ -162,9 +162,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data={
                         CONF_ENTRY_TYPE: kind,
                         CONF_HOST: host,
-                        CONF_PRINTER_ENTRY_ID: user_input.get(
-                            CONF_PRINTER_ENTRY_ID, ""
-                        ),
+                        CONF_PRINTER_ENTRY_ID: user_input.get(CONF_PRINTER_ENTRY_ID, ""),
                     },
                 )
             errors["base"] = "accessory_cannot_connect"
@@ -277,10 +275,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if entry.title == f"Snapmaker U1 ({entry.data.get(CONF_HOST)})":
             changes["title"] = f"Snapmaker U1 ({host})"
         _LOGGER.info(
-            "Snapmaker U1 %s moved from %s to %s",
-            entry.title,
-            entry.data.get(CONF_HOST),
-            host,
+            "Snapmaker U1 %s moved from %s to %s", entry.title, entry.data.get(CONF_HOST), host
         )
         return self._async_update_and_finish(entry, "already_configured", **changes)
 
@@ -299,9 +294,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 data = {CONF_HOST: host, CONF_PORT: DEFAULT_PORT, CONF_API_KEY: api_key}
                 if self._discovered[CONF_SERIAL]:
                     data[CONF_SERIAL] = self._discovered[CONF_SERIAL]
-                return self.async_create_entry(
-                    title=f"Snapmaker U1 ({host})", data=data
-                )
+                return self.async_create_entry(title=f"Snapmaker U1 ({host})", data=data)
             errors["base"] = _connection_error(result)
 
         return self.async_show_form(
@@ -391,7 +384,9 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         current_data = entry.data if entry else {}
         schema = vol.Schema(
             {
-                vol.Required(CONF_HOST, default=current_data.get(CONF_HOST, "")): str,
+                vol.Required(
+                    CONF_HOST, default=current_data.get(CONF_HOST, "")
+                ): str,
                 vol.Optional(
                     CONF_PORT, default=current_data.get(CONF_PORT, DEFAULT_PORT)
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
@@ -425,7 +420,9 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             schedule_entry_reload(self.hass, entry.entry_id)
         return self.async_abort(reason=reason)
 
-    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> FlowResult:
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> FlowResult:
         """The printer rejected the stored API key."""
         return await self.async_step_reauth_confirm()
 
@@ -484,9 +481,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     data={
                         **entry.data,
                         CONF_HOST: host,
-                        CONF_PRINTER_ENTRY_ID: user_input.get(
-                            CONF_PRINTER_ENTRY_ID, ""
-                        ),
+                        CONF_PRINTER_ENTRY_ID: user_input.get(CONF_PRINTER_ENTRY_ID, ""),
                     },
                 )
             errors["base"] = "accessory_cannot_connect"
