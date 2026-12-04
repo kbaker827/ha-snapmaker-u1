@@ -29,8 +29,8 @@ from .const import (
     printer_device_identifier,
 )
 from .helpers import schedule_entry_reload
-from .maintenance import MaintenanceTracker
 from .pysnapmaker.client import SnapmakerAuthError, SnapmakerClient
+from .maintenance import MaintenanceTracker
 from .pysnapmaker.const import (
     EVENT_FIRST_LAYER_COMPLETE,
     EVENT_FIRST_LAYER_STARTED,

@@ -105,9 +105,9 @@ class FilamentSlot:
     """
 
     vendor: str | None = None
-    material: str | None = None  # e.g. "PLA"
-    sub_type: str | None = None  # e.g. "Basic", "Matte"
-    color: str | None = None  # "#RRGGBB"
+    material: str | None = None      # e.g. "PLA"
+    sub_type: str | None = None      # e.g. "Basic", "Matte"
+    color: str | None = None         # "#RRGGBB"
     alpha: int = 255
     loaded: bool = False
     official: bool = False
@@ -216,7 +216,7 @@ class IdleTimeout:
 class GcodeMove:
     """Live G-code motion state (includes override factors)."""
 
-    speed_factor: float = 1.0  # M220: 1.0 = 100 %
+    speed_factor: float = 1.0    # M220: 1.0 = 100 %
     extrude_factor: float = 1.0  # M221: 1.0 = 100 %
 
 
@@ -226,141 +226,6 @@ class FilamentSensor:
 
     enabled: bool = True
     filament_detected: bool = True  # True = filament present
-
-
-@dataclass
-class Webcam:
-    """A camera the printer lists in Moonraker (internal, USB, ...)."""
-
-    name: str
-    snapshot_url: str
-    stream_url: str
-    primary: bool = False  # the first (internal) camera
-    # RTSP stream from the Extended Firmware's camera service, if enabled
-    rtsp_url: Optional[str] = None
-
-
-@dataclass
-class MachineState:
-    """What the U1 is doing (Snapmaker's ``machine_state_manager``)."""
-
-    main_state: Optional[int] = None
-    action_code: Optional[int] = None
-
-
-@dataclass
-class PrintPreferences:
-    """Per-print options in Snapmaker's ``print_task_config``.
-
-    Set with SET_PRINT_PREFERENCES; the touchscreen and app show the same
-    options when starting a print.
-    """
-
-    auto_bed_leveling: Optional[bool] = None
-    flow_calibrate: Optional[bool] = None
-    shaper_calibrate: Optional[bool] = None
-    time_lapse_camera: Optional[bool] = None
-    auto_replenish_filament: Optional[bool] = None
-    replenish_ignore_color: Optional[bool] = None
-    filament_entangle_detect: Optional[bool] = None
-    filament_entangle_sen: Optional[str] = None  # low / medium / high
-    end_led_turn_off: Optional[bool] = None
-
-
-@dataclass
-class DefectDetectionSettings:
-    """AI camera checks (Snapmaker's ``defect_detection``)."""
-
-    enabled: Optional[bool] = None  # main switch
-    clean_bed: Optional[bool] = None  # plate is clear before printing
-    noodle: Optional[bool] = None  # spaghetti
-    residue: Optional[bool] = None  # leftovers on the plate
-    nozzle: Optional[bool] = None  # read-only: no G-code sets it
-    sensitivity: Optional[str] = None  # high / low
-
-
-@dataclass
-class FeederChannel:
-    """One channel of a filament feeder module (``filament_feed left|right``)."""
-
-    module_present: Optional[bool] = None
-    filament_detected: Optional[bool] = None
-    auto: Optional[bool] = None  # auto-feed on insert
-    state: Optional[str] = None  # e.g. "load_feeding", "load_finish"
-    error: Optional[str] = None  # "ok", "no_filament", "timeout", ...
-    action: Optional[str] = None  # "load", "unload", "filament_runout", ...
-
-    @property
-    def has_error(self) -> bool:
-        return self.error not in (None, "", "ok")
-
-
-@dataclass
-class GenericFan:
-    """A Klipper ``fan_generic`` (e.g. the U1's cavity fan)."""
-
-    speed: float = 0.0  # percent
-    rpm: Optional[float] = None
-
-
-@dataclass
-class HostStats:
-    """The printer's computer: Moonraker proc_stats, storage, last job."""
-
-    cpu_temperature: Optional[float] = None
-    storage_free: Optional[int] = None  # bytes
-    storage_total: Optional[int] = None
-    last_job: Optional[str] = None  # file name
-    last_job_status: Optional[str] = None  # completed / cancelled / error ...
-    last_job_end: Optional[float] = None  # Unix time
-    cpu_usage: Optional[float] = None  # %
-    memory_usage: Optional[float] = None  # % of RAM in use
-
-
-@dataclass
-class BedMesh:
-    """The active Klipper bed mesh."""
-
-    profile: Optional[str] = None
-    range: Optional[float] = None  # mm, highest minus lowest point
-    points: int = 0
-
-
-@dataclass
-class CloudDownload:
-    """A file the printer downloads from the Snapmaker app or cloud."""
-
-    state: str = "idle"  # downloading / extracting / ready / error / cancel ...
-    percent: Optional[float] = None
-    path: Optional[str] = None
-    auto_start: bool = False
-    message: Optional[str] = None
-
-
-@dataclass
-class HistoryTotals:
-    """Lifetime job totals kept by Moonraker's [history] component."""
-
-    total_jobs: int = 0
-    total_time: float = 0.0  # seconds, including heating and pauses
-    total_print_time: float = 0.0  # seconds actually printing
-    total_filament_used: float = 0.0  # mm
-    longest_job: float = 0.0  # seconds
-    longest_print: float = 0.0  # seconds
-
-
-@dataclass
-class ExcludeObjectData:
-    """Klipper ``exclude_object``: the labelled objects of the current print."""
-
-    objects: list[str] = field(default_factory=list)
-    excluded: list[str] = field(default_factory=list)
-    current: Optional[str] = None
-
-    @property
-    def remaining(self) -> list[str]:
-        return [o for o in self.objects if o not in self.excluded]
-
 
 @dataclass
 class Webcam:

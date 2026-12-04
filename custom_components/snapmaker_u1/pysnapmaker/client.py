@@ -78,10 +78,10 @@ from .thumbnails import pick_thumbnail
 from .models import (
     ChamberDeviceData,
     ChamberHeaterData,
+    FilamentSlot,
     ExtruderData,
     FanData,
     FilamentSensor,
-    FilamentSlot,
     GcodeMove,
     HeaterBedData,
     HistoryTotals,
@@ -527,7 +527,9 @@ class SnapmakerClient:
             self._filament_sensor_keys = [
                 o for o in objects if _RE_FILAMENT_SENSOR.match(o)
             ]
-            self._temp_sensor_keys = [o for o in objects if _RE_TEMP_SENSOR.match(o)]
+            self._temp_sensor_keys = [
+                o for o in objects if _RE_TEMP_SENSOR.match(o)
+            ]
             self._chamber_heater_keys = [
                 o for o in objects if _RE_CHAMBER_HEATER.match(o)
             ]
@@ -1260,9 +1262,6 @@ class SnapmakerClient:
 
         if "print_stats" in status:
             ps = status["print_stats"]
-            # _LOGGER.warning("XXX Processing stats: %s", status)
-            # _LOGGER.warning("XXX Processing print_stats: %s", ps)
-            # _LOGGER.warning("XXX Current filename: %s", self._data.print_stats.filename)
             if "state" in ps:
                 self._data.print_stats.state = ps["state"]
             if "filename" in ps:
@@ -1543,11 +1542,7 @@ class SnapmakerClient:
 
         def known(value: Any) -> str | None:
             # Snapmaker writes the literal "NONE" for unknown values.
-            if (
-                not isinstance(value, str)
-                or not value.strip()
-                or value.upper() == "NONE"
-            ):
+            if not isinstance(value, str) or not value.strip() or value.upper() == "NONE":
                 return None
             return value.strip()
 
@@ -1556,9 +1551,7 @@ class SnapmakerClient:
 
             def item(field_name: str):
                 values = config.get(field_name)
-                return (
-                    values[i] if isinstance(values, list) and i < len(values) else ...
-                )
+                return values[i] if isinstance(values, list) and i < len(values) else ...
 
             if (v := item("filament_vendor")) is not ...:
                 slot.vendor = known(v)
@@ -1900,9 +1893,7 @@ class SnapmakerClient:
             f"SET_LED LED=cavity_led RED={level} GREEN={level} BLUE={level} WHITE={level}"
         )
 
-    async def set_chamber_heater_temperature(
-        self, heater_key: str, temp: float
-    ) -> None:
+    async def set_chamber_heater_temperature(self, heater_key: str, temp: float) -> None:
         """Set a chamber heater target; 0 turns it off.
 
         ``heater_key`` is the Klipper object name, e.g. "heater_generic panda_breath".
@@ -1910,75 +1901,13 @@ class SnapmakerClient:
         raise ValueError here instead of being sent.
         """
         heater = self._data.chamber_heaters.get(heater_key)
-        if (
-            heater is not None
-            and temp
-            and not heater.min_temp <= temp <= heater.max_temp
-        ):
+        if heater is not None and temp and not heater.min_temp <= temp <= heater.max_temp:
             raise ValueError(
                 f"Target must be 0 (off) or between {heater.min_temp:g} and "
                 f"{heater.max_temp:g} °C"
             )
         name = heater_key.split(" ", 1)[-1]
         await self.execute_gcode(f"SET_HEATER_TEMPERATURE HEATER={name} TARGET={temp:g}")
-
-    @staticmethod
-    def _update_chamber_device(device: ChamberDeviceData, st: dict[str, Any]) -> None:
-        """Apply a panda_breath / dragonbreath status update (fields as published)."""
-        if "connected" in st:
-            device.connected = bool(st["connected"])
-        # DragonBreath
-        for src, attr in (("fault", "fault"), ("inhibited", "inhibited"), ("heating", "heating")):
-            if src in st:
-                setattr(device, attr, bool(st[src]))
-        for src, attr in (
-            ("fault_reason", "fault_reason"),
-            ("fan_reason", "blower_reason"),
-            ("chamber_status", "chamber_status"),
-            ("ptc_status", "element_status"),
-            ("firmware_version", "firmware_version"),
-        ):
-            if src in st:
-                setattr(device, attr, str(st[src]) if st[src] not in (None, "") else None)
-        if isinstance(st.get("ptc_temp"), (int, float)):
-            device.element_temperature = round(st["ptc_temp"], 1)
-        if isinstance(st.get("fan_percent"), (int, float)):
-            device.blower_percent = int(st["fan_percent"])
-        # Panda Breath filament drying
-        if "filament_drying_active" in st:
-            device.drying = bool(st["filament_drying_active"])
-        for src, attr in (
-            ("filament_temp", "drying_temperature"),
-            ("filament_timer", "drying_hours"),
-            ("remaining_seconds", "drying_remaining"),
-        ):
-            if isinstance(st.get(src), (int, float)):
-                setattr(device, attr, int(st[src]))
-
-    async def start_filament_drying(self, temperature: float, hours: float) -> None:
-        """Start a Panda Breath filament drying cycle (stock Panda firmware only)."""
-        if PANDA_BREATH_OBJECT not in self._chamber_device_keys:
-            raise ValueError("No Panda Breath is set up on this printer")
-        if not 0 < temperature <= PANDA_BREATH_DRY_TEMP_MAX:
-            raise ValueError(f"Drying temperature must be 1–{PANDA_BREATH_DRY_TEMP_MAX} °C")
-        if not PANDA_BREATH_DRY_HOURS_MIN <= hours <= PANDA_BREATH_DRY_HOURS_MAX:
-            raise ValueError(
-                f"Drying time must be {PANDA_BREATH_DRY_HOURS_MIN}–"
-                f"{PANDA_BREATH_DRY_HOURS_MAX} hours"
-            )
-        await self.execute_gcode(
-            f"PANDA_BREATH_DRY_START TEMP={int(temperature)} HOURS={int(hours)}"
-        )
-
-    async def stop_filament_drying(self) -> None:
-        """Stop a Panda Breath filament drying cycle."""
-        await self.execute_gcode("PANDA_BREATH_DRY_STOP")
-
-    async def reset_dragonbreath_fault(self) -> None:
-        """Clear a latched DragonBreath fault."""
-        if DRAGONBREATH_OBJECT not in self._chamber_device_keys:
-            raise ValueError("No DragonBreath is set up on this printer")
-        await self.execute_gcode("DRAGONBREATH_RESET")
 
     @staticmethod
     def _update_chamber_device(device: ChamberDeviceData, st: dict[str, Any]) -> None:
