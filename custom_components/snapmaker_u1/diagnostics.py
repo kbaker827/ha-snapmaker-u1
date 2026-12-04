@@ -5,13 +5,14 @@ Sensitive values (API key) are automatically redacted.
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_API_KEY, DOMAIN
+from .const import CONF_API_KEY, CONF_ENTRY_TYPE, DATA_POPSTATUS, DOMAIN, is_accessory_entry
 from .coordinator import SnapmakerDataUpdateCoordinator
 
 _REDACT = {CONF_API_KEY}
@@ -21,7 +22,25 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
-    coordinator: SnapmakerDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
+    if is_accessory_entry(entry):
+        client = hass.data.get(DATA_POPSTATUS, {}).get(entry.entry_id)
+        return {
+            "entry_type": entry.data[CONF_ENTRY_TYPE],
+            "host": client.host if client else entry.data.get("host"),
+            "state": dataclasses.asdict(client.data) if client else None,
+        }
+    coordinator: SnapmakerDataUpdateCoordinator | None = hass.data.get(DOMAIN, {}).get(
+        entry.entry_id
+    )
+    if coordinator is None:
+        # Printer off and setup retrying, or setup failed: that's when the
+        # configuration is most needed.
+        return {
+            "config": async_redact_data(dict(entry.data), _REDACT),
+            "options": dict(entry.options),
+            "state": entry.state.value,
+            "loaded": False,
+        }
     data = coordinator.data
 
     config_info = async_redact_data(dict(entry.data), _REDACT)
@@ -87,4 +106,7 @@ async def async_get_config_entry_diagnostics(
         "fan": {
             "speed_pct": data.fan.speed if data else 0,
         },
+        "top_cover": (
+            dataclasses.asdict(data.top_cover) if data and data.top_cover else None
+        ),
     }

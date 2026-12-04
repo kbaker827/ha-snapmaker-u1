@@ -1,0 +1,8 @@
+homeassistant==2026.11.2  # entity, config flow and setup tests; bump deliberately
+# Needed to import homeassistant.components.camera (camera tests); keep in step
+# with the pins in that Home Assistant version's camera/stream manifests
+numpy==2.3.2
+PyTurboJPEG==1.8.3
+pytest>=8.0.0
+pytest-asyncio>=0.23.0
+pytest-cov>=5.0.0

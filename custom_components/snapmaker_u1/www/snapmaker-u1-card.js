@@ -7,7 +7,7 @@
  * temperatures and print controls for one printer.
  */
 
-const CARD_VERSION = "1.9.1";
+const CARD_VERSION = "1.15.0";
 const DOMAIN = "snapmaker_u1";
 
 const ACCENTS = {
@@ -139,7 +139,7 @@ class SnapmakerU1Card extends HTMLElement {
       camera_mode: "live",
       show_controls: true,
       show_chamber_presets: true,
-      show_chamber_presets: true,
+      show_top_cover: true,
       accent_color: "theme",
     };
   }
@@ -155,6 +155,7 @@ class SnapmakerU1Card extends HTMLElement {
     this._cameraFallback = false;
     this._snapshotTimer = null;
     this.shadowRoot.addEventListener("click", (ev) => this._onClick(ev));
+    this.shadowRoot.addEventListener("change", (ev) => this._onChange(ev));
   }
 
   setConfig(config) {
@@ -174,7 +175,35 @@ class SnapmakerU1Card extends HTMLElement {
   set hass(hass) {
     this._hass = hass;
     if (!this._printers && !this._loading) this._loadPrinters();
+    else if (this._registryChanged()) this._scheduleReload();
     this._safeUpdate();
+  }
+
+  // The entity registry changes when the integration reloads, e.g. after a
+  // Top Cover is plugged in. Re-read the entity mapping so new entities show
+  // up without reloading the browser.
+  _registryKey() {
+    const hass = this._hass;
+    return hass.entities || Object.keys(hass.states).length;
+  }
+
+  _registryChanged() {
+    return this._loadedKey !== undefined && this._registryKey() !== this._loadedKey;
+  }
+
+  _scheduleReload() {
+    // Restart the wait only when the registry changed again, not on every
+    // state update (those arrive constantly while printing).
+    const key = this._registryKey();
+    if (this._reloadTimer && key === this._scheduledKey) return;
+    this._scheduledKey = key;
+    clearTimeout(this._reloadTimer);
+    // Wait for a reload's remove/add burst to settle first.
+    this._reloadTimer = setTimeout(() => {
+      this._reloadTimer = null;
+      if (this._loading) this._scheduleReload();
+      else if (this._registryChanged()) this._loadPrinters();
+    }, 1500);
   }
 
   // Home Assistant replaces a card that throws while updating with a blank
@@ -212,6 +241,8 @@ class SnapmakerU1Card extends HTMLElement {
     // Close the MJPEG stream so hidden cards don't keep the camera busy.
     this._connected = false;
     this._setCamera("");
+    clearTimeout(this._reloadTimer);
+    this._reloadTimer = null;
   }
 
   getCardSize() {
@@ -228,6 +259,7 @@ class SnapmakerU1Card extends HTMLElement {
 
   async _loadPrinters() {
     this._loading = true;
+    this._loadedKey = this._registryKey();
     try {
       const result = await this._hass.callWS({ type: `${DOMAIN}/entities` });
       this._printers = result.printers || [];
@@ -238,6 +270,7 @@ class SnapmakerU1Card extends HTMLElement {
     this._loading = false;
     this._signature = "";
     this._safeUpdate();
+    if (this._registryChanged()) this._scheduleReload();  // changed while loading
   }
 
   get _printer() {
@@ -324,10 +357,15 @@ class SnapmakerU1Card extends HTMLElement {
           // new spool colour or heater target with the same state).
           return s ? `${s.state}|${s.last_updated ?? ""}|${s.attributes.klipper_message ?? ""}` : "";
         })
-        .join(";") + `|${this._armed?.action ?? ""}`;
+        .join(";") + `|${this._armed?.action ?? ""}|${this._popOpen ? 1 : 0}`;
     if (signature === this._signature) return;
     this._signature = signature;
     patchHTML(this._contentEl, this._renderContent());
+    // patchHTML only updates the value attribute; move sliders to the new
+    // value unless the user is dragging one.
+    for (const input of this._contentEl.querySelectorAll("input[type=range]")) {
+      if (this.shadowRoot.activeElement !== input) input.value = input.getAttribute("value");
+    }
   }
 
   _updateCamera() {
@@ -413,8 +451,10 @@ class SnapmakerU1Card extends HTMLElement {
       ${active ? this._renderProgress(status) : this._renderIdle(status)}
       ${this._renderTemps()}
       ${this._config.show_chamber_presets !== false ? this._renderChamberPresets() : ""}
+      ${this._config.show_top_cover !== false ? this._renderTopCover() : ""}
       ${this._renderStats()}
-      ${this._config.show_controls !== false ? this._renderControls(status, light) : ""}`;
+      ${this._config.show_controls !== false ? this._renderControls(status, light) : ""}
+      ${this._popOpen ? this._renderPopStatus() : ""}`;
   }
 
   _renderAlerts() {
@@ -575,22 +615,43 @@ class SnapmakerU1Card extends HTMLElement {
           target: num(this._state(`number.heater_${match[1]}_target`)) ?? s?.attributes.target ?? 0,
           unit: s?.attributes.unit_of_measurement,
           moreInfo: this._eid(`number.heater_${match[1]}_target`) || this._eid(role),
+          status: this._heaterStatus(match[1]),
         })
       );
     }
     return tiles.length ? `<div class="temps">${tiles.join("")}</div>` : "";
   }
 
-  _tempTile({ label, icon, current, target, unit, moreInfo, active = false, filament = null }) {
+  // Chamber heater device state from its Klipper module, shown in place of
+  // the target: offline, a DragonBreath fault, or Panda Breath drying.
+  _heaterStatus(name) {
+    const state = (role) => this._state(role)?.state;
+    if (state(`binary_sensor.heater_${name}_connected`) === "off") return { kind: "offline", text: "Offline" };
+    if (state(`binary_sensor.heater_${name}_fault`) === "on") return { kind: "fault", text: "Fault" };
+    if (state(`binary_sensor.heater_${name}_drying`) === "on") {
+      const left = Number(state(`sensor.heater_${name}_drying_time_left`));
+      const time = Number.isFinite(left) && left > 0
+        ? left >= 60 ? `${Math.floor(left / 60)}h ${left % 60}m` : `${left}m`
+        : "";
+      return { kind: "drying", text: "Drying", detail: time ? `${time} left` : "" };
+    }
+    return null;
+  }
+
+  _tempTile({ label, icon, current, target, unit, moreInfo, active = false, filament = null, status = null }) {
     const u = unit || "°C";
     // A target of 0 °C means "off"; shown in °F that is 32.
-    const heating = target != null && target > (u === "°F" ? 32.5 : 0);
+    const heating = status?.kind === "drying" || (target != null && target > (u === "°F" ? 32.5 : 0));
+    const targetText = status
+      ? esc(status.text)
+      : heating ? `→ ${Math.round(target)}${esc(u)}` : target == null ? "&nbsp;" : "Off";
     return `
-      <button class="temp ${heating ? "heating" : ""} ${active ? "active" : ""}"
+      <button class="temp ${heating ? "heating" : ""} ${active ? "active" : ""} ${status ? `is-${status.kind}` : ""}"
         data-action="more-info" data-entity="${esc(moreInfo || "")}">
         <div class="temp-head"><ha-icon icon="${icon}"></ha-icon><span class="temp-label" title="${esc(label)}">${breakableLabel(label)}</span>${this._swatch(filament)}</div>
         <div class="temp-value">${current != null ? Math.round(current) : "–"}<span>${esc(u)}</span></div>
-        <div class="temp-target">${heating ? `→ ${Math.round(target)}${esc(u)}` : target == null ? "&nbsp;" : "Off"}</div>
+        <div class="temp-target">${targetText}</div>
+        ${status?.detail ? `<div class="temp-detail">${esc(status.detail)}</div>` : ""}
         ${this._filamentLine(filament)}
       </button>`;
   }
@@ -670,6 +731,42 @@ class SnapmakerU1Card extends HTMLElement {
     return rows.join("");
   }
 
+  // Official Top Cover: purifier mode buttons plus filter life.
+  _renderTopCover() {
+    const selectId = this._eid("select.top_cover_mode_select");
+    const select = selectId && this._hass.states[selectId];
+    // "restored" = left in the registry after the cover was unplugged
+    if (!select || select.attributes.restored) return "";
+    const disabled = select.state === "unavailable";
+    const life = num(this._state("sensor.top_cover_filter_life"));
+    const modes = [
+      ["off", "Off", "mdi:power"],
+      ["cooling", "Cooling", "mdi:snowflake"],
+      ["keep_warm", "Keep warm", "mdi:fire"],
+    ];
+    if (select.state === "preheat") modes.splice(2, 0, ["preheat", "Preheat", "mdi:heat-wave"]);
+    const chips = modes.map(([value, label, icon]) => {
+      const active = select.state === value;
+      return `
+        <button class="preset ${active ? (value === "off" ? "active-off" : "active") : ""}" data-action="cover-mode"
+          data-entity="${esc(selectId)}" data-option="${value}" ${disabled ? "disabled" : ""} title="Top Cover: ${label}">
+          <ha-icon icon="${icon}"></ha-icon>
+          <span class="preset-temp">${label}</span>
+        </button>`;
+    });
+    const filter =
+      life != null
+        ? `<button class="cover-filter ${life <= 10 ? "low" : ""}" data-action="more-info"
+            data-entity="${esc(this._eid("sensor.top_cover_filter_life"))}">
+            <ha-icon icon="mdi:air-filter"></ha-icon>Filter ${Math.round(life)}%</button>`
+        : "";
+    return `
+      <div class="presets cover">
+        <div class="presets-title"><ha-icon icon="mdi:air-purifier"></ha-icon>Top Cover${filter}</div>
+        <div class="preset-row">${chips.join("")}</div>
+      </div>`;
+  }
+
   _renderStats() {
     const stats = [
       ["sensor.speed_factor", "number.speed_factor", "mdi:speedometer", "Speed"],
@@ -717,6 +814,17 @@ class SnapmakerU1Card extends HTMLElement {
         this._control(`toggle:${role}`, on ? "mdi:air-filter" : "mdi:air-purifier-off", "Filter", on ? "on" : "", false, offline)
       );
     }
+    const bar = this._state("light.popstatus_light");
+    if (bar && !bar.attributes.restored) {
+      const on = bar.state === "on";
+      // Opens the PopStatus panel (on/off, brightness, mode) under the controls
+      buttons.push(
+        this._control("pop-panel", on ? "mdi:led-strip-variant" : "mdi:led-strip-variant-off", "Status bar", `${on ? "on" : ""} ${this._popOpen ? "open" : ""}`.trim())
+      );
+    }
+    if (this._printer?.screen_url) {
+      buttons.push(this._control("screen", "mdi:cellphone-screenshot", "Screen", "", false, offline));
+    }
     if (!active && this._eid("button.home_all")) {
       buttons.push(this._control("home", "mdi:home-import-outline", "Home", "", false, offline));
     }
@@ -724,6 +832,69 @@ class SnapmakerU1Card extends HTMLElement {
       buttons.push(this._control("estop", "mdi:alert-octagon", "E-Stop", "danger", true, offline));
     }
     return `<div class="controls">${buttons.join("")}</div>`;
+  }
+
+  // BIQU PopStatus controls, shown when the Status bar button is tapped.
+  _renderPopStatus() {
+    const lightId = this._eid("light.popstatus_light");
+    const bar = lightId && this._hass.states[lightId];
+    if (!bar) return "";
+    const offline = bar.state === "unavailable";
+    const on = bar.state === "on";
+    const pct = bar.attributes.brightness != null ? Math.round((bar.attributes.brightness * 100) / 255) : 0;
+    const modeId = this._eid("select.popstatus_light_mode");
+    const mode = modeId && this._hass.states[modeId];
+    const advanced = mode?.state === "advanced";
+    const link = this._state("binary_sensor.popstatus_printer_link");
+    const linkText = offline
+      ? "Light bar offline"
+      : link?.state === "on"
+        ? "Connected to printer"
+        : link?.state === "off"
+          ? "Not connected to printer"
+          : "";
+    const chip = (action, attrs, label, icon, active, disabled) => `
+      <button class="preset ${active ? "active" : ""}" data-action="${action}" ${attrs} ${disabled ? "disabled" : ""}>
+        <ha-icon icon="${icon}"></ha-icon><span class="preset-temp">${label}</span>
+      </button>`;
+    return `
+      <div class="presets pop">
+        <div class="presets-title">
+          <ha-icon icon="mdi:led-strip-variant"></ha-icon>PopStatus
+          <span class="pop-link ${link?.state === "on" && !offline ? "ok" : ""}">${esc(linkText)}</span>
+        </div>
+        <div class="preset-row">
+          ${chip("pop-power", 'data-on="1"', "On", "mdi:power", on, offline)}
+          ${chip("pop-power", 'data-on="0"', "Off", "mdi:power-off", !on && !offline, offline)}
+        </div>
+        <label class="pop-slider ${advanced ? "muted" : ""}" title="${advanced ? "In Advanced mode each effect has its own brightness (PopStatus web page)" : "Brightness"}">
+          <ha-icon icon="mdi:brightness-6"></ha-icon>
+          <input type="range" min="1" max="100" step="1" value="${pct || 1}" data-action="pop-brightness"
+            data-entity="${esc(lightId)}" ${offline ? "disabled" : ""}>
+          <span>${on ? `${pct}%` : "Off"}</span>
+        </label>
+        ${mode ? `<div class="preset-row">
+          ${chip("pop-mode", `data-entity="${esc(modeId)}" data-option="simple"`, "Simple", "mdi:led-strip", mode.state === "simple", offline)}
+          ${chip("pop-mode", `data-entity="${esc(modeId)}" data-option="advanced"`, "Advanced", "mdi:auto-fix", advanced, offline)}
+        </div>` : ""}
+        <div class="pop-links">
+          <button class="pop-more" data-action="more-info" data-entity="${esc(lightId)}">
+            <ha-icon icon="mdi:tune-variant"></ha-icon>More settings
+          </button>
+          ${bar.attributes.web_ui ? `<a class="pop-more" href="${esc(bar.attributes.web_ui)}" target="_blank" rel="noopener">
+            <ha-icon icon="mdi:open-in-new"></ha-icon>Effects &amp; colours</a>` : ""}
+        </div>
+      </div>`;
+  }
+
+  _onChange(ev) {
+    const target = ev.composedPath().find((el) => el.dataset && el.dataset.action);
+    if (target?.dataset.action === "pop-brightness") {
+      this._hass.callService("light", "turn_on", {
+        entity_id: target.dataset.entity,
+        brightness_pct: Number(target.value),
+      });
+    }
   }
 
   _control(action, icon, label, variant = "", confirm = false, disabled = false) {
@@ -785,13 +956,38 @@ class SnapmakerU1Card extends HTMLElement {
       case "home":
         press("button.home_all");
         break;
+      case "pop-panel":
+        this._popOpen = !this._popOpen;
+        break;
+      case "pop-power":
+        this._hass.callService("light", target.dataset.on === "1" ? "turn_on" : "turn_off", {
+          entity_id: this._eid("light.popstatus_light"),
+        });
+        break;
+      case "pop-mode":
+        this._hass.callService("select", "select_option", {
+          entity_id: target.dataset.entity,
+          option: target.dataset.option,
+        });
+        break;
+      case "screen":
+        // The printer's touchscreen in a new tab (Extended Firmware remote screen)
+        window.open(this._printer.screen_url, "_blank", "noopener");
+        break;
       case "estop":
         press("button.emergency_stop");
         break;
       default:
         if (action.startsWith("toggle:")) {
-          this._hass.callService("switch", "toggle", { entity_id: this._eid(action.slice(7)) });
+          const role = action.slice(7);
+          this._hass.callService(role.split(".")[0], "toggle", { entity_id: this._eid(role) });
         }
+        break;
+      case "cover-mode":
+        this._hass.callService("select", "select_option", {
+          entity_id: target.dataset.entity,
+          option: target.dataset.option,
+        });
         break;
       case "preset":
         this._hass.callService("number", "set_value", {
@@ -839,6 +1035,7 @@ class SnapmakerU1CardEditor extends HTMLElement {
           camera_mode: "Camera mode",
           show_controls: "Show controls",
           show_chamber_presets: "Show chamber heater presets",
+          show_top_cover: "Show Top Cover controls",
         })[schema.name] || schema.name;
       this._form.addEventListener("value-changed", (ev) => {
         this._config = ev.detail.value;
@@ -880,6 +1077,7 @@ class SnapmakerU1CardEditor extends HTMLElement {
       },
       { name: "show_controls", selector: { boolean: {} } },
       { name: "show_chamber_presets", selector: { boolean: {} } },
+      { name: "show_top_cover", selector: { boolean: {} } },
     ];
     this._form.data = { ...SnapmakerU1Card.getStubConfig(), ...this._config };
   }
@@ -967,6 +1165,10 @@ const STYLES = `
   }
   .temp-filament.is-empty { font-weight: 400; color: var(--secondary-text-color); }
   .temp.heating .temp-target { color: var(--state-climate-heat-color, #ff8100); }
+  .temp.is-fault .temp-target { color: var(--error-color, #db4437); font-weight: 600; }
+  .temp.is-fault .temp-head ha-icon { color: var(--error-color, #db4437); }
+  .temp-detail { font-size: 11px; color: var(--secondary-text-color); white-space: nowrap; }
+  .temp.is-offline .temp-target { color: var(--warning-color, #ffa600); }
   .presets { display: flex; flex-direction: column; gap: 6px; }
   .presets-title { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--secondary-text-color); --mdc-icon-size: 16px; }
   .presets-title ha-icon { color: var(--state-climate-heat-color, #ff8100); }
@@ -977,6 +1179,34 @@ const STYLES = `
   }
   .preset:disabled { opacity: .4; cursor: default; }
   .preset-name { font-size: 12px; font-weight: 600; }
+  .cover .preset-row { grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); }
+  .pop .preset-row { grid-template-columns: repeat(auto-fit, minmax(72px, 1fr)); }
+  .pop .preset { --mdc-icon-size: 18px; }
+  .pop .preset.active { border-color: var(--sm-accent); background: color-mix(in srgb, var(--sm-accent) 14%, transparent); }
+  .pop .preset.active .preset-temp, .pop .preset.active ha-icon { color: var(--sm-accent); }
+  .pop .presets-title ha-icon { color: var(--sm-accent); }
+  .pop-link { margin-left: auto; }
+  .pop-link.ok { color: var(--success-color, #43a047); }
+  .pop-slider { display: flex; align-items: center; gap: 8px; font-size: 13px; --mdc-icon-size: 18px; }
+  .pop-slider input { flex: 1; accent-color: var(--sm-accent); }
+  .pop-slider span { min-width: 34px; text-align: right; color: var(--secondary-text-color); }
+  .pop-slider.muted { opacity: .55; }
+  .pop-links { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pop-more {
+    display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 12px; cursor: pointer;
+    color: var(--primary-color); background: none; border: none; padding: 2px 0; text-decoration: none; --mdc-icon-size: 16px;
+  }
+  .control.open { box-shadow: inset 0 0 0 2px var(--sm-accent); }
+  .cover .preset { --mdc-icon-size: 18px; }
+  .cover .preset.active { border-color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 14%, transparent); }
+  .cover .preset.active .preset-temp, .cover .preset.active ha-icon { color: var(--primary-color); }
+  .cover .presets-title ha-icon { color: var(--state-fan-active-color, var(--primary-color)); }
+  .cover-filter {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 4px;
+    border: none; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer;
+  }
+  .cover-filter.low { color: var(--error-color, #db4437); }
+  .cover-filter.low ha-icon { color: var(--error-color, #db4437); }
   .preset-temp { font-size: 11px; color: var(--secondary-text-color); }
   .preset.active { border-color: var(--state-climate-heat-color, #ff8100); background: color-mix(in srgb, var(--state-climate-heat-color, #ff8100) 14%, transparent); }
   .preset.active .preset-temp { color: var(--state-climate-heat-color, #ff8100); font-weight: 600; }

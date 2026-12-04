@@ -2,25 +2,49 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform, UnitOfTemperature
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .const import (
+    CONF_HOST,
+    CONF_PORT,
+    CONF_SERIAL,
     CONF_TEMPERATURE_UNIT,
+    DATA_POPSTATUS,
+    DEFAULT_PORT,
     DEFAULT_TEMPERATURE_UNIT,
     DOMAIN,
     TEMP_UNIT_CELSIUS,
     TEMP_UNIT_FAHRENHEIT,
+    is_accessory_entry,
+    is_popknomi_entry,
+    printer_device_identifier,
+    unique_id_prefix,
 )
 from .coordinator import SnapmakerDataUpdateCoordinator
-from .frontend import async_register_frontend
+from .maintenance import async_remove_counters
+from .frontend import (
+    async_ensure_card_resource,
+    async_register_frontend,
+    async_remove_lovelace_resource,
+)
+from .pysnapmaker import SnapmakerAuthError
+from .pysnapmaker.popstatus import PopKnomiClient, PopStatusClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,16 +55,34 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.CAMERA,
+    Platform.IMAGE,
     Platform.NUMBER,
     Platform.SELECT,
     Platform.SWITCH,
+    Platform.UPDATE,
 ]
+# A BIQU PopStatus light bar entry
+POPSTATUS_PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.LIGHT,
+    Platform.SELECT,
+]
+# A BIQU PopKnomi status display entry
+POPKNOMI_PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.SELECT,
+]
+
+
+def _accessory_platforms(entry: ConfigEntry) -> list[Platform]:
+    return POPKNOMI_PLATFORMS if is_popknomi_entry(entry) else POPSTATUS_PLATFORMS
 
 # Service names
 SERVICE_EXECUTE_GCODE = "execute_gcode"
 SERVICE_SET_BED_TEMPERATURE = "set_bed_temperature"
 SERVICE_SET_NOZZLE_TEMPERATURE = "set_nozzle_temperature"
 SERVICE_START_PRINT = "start_print"
+SERVICE_EXCLUDE_OBJECT = "exclude_object"
 
 # Service schemas
 EXECUTE_GCODE_SCHEMA = vol.Schema(
@@ -74,6 +116,12 @@ START_PRINT_SCHEMA = vol.Schema(
         vol.Required("filename"): cv.string,
     }
 )
+EXCLUDE_OBJECT_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Required("name"): cv.string,
+    }
+)
 
 
 def _get_client(hass: HomeAssistant, call: ServiceCall):
@@ -89,23 +137,47 @@ def _get_client(hass: HomeAssistant, call: ServiceCall):
     return coordinator.client
 
 
+async def _run_command(command: Awaitable[None]) -> None:
+    """Await a printer command, reporting failures the way Home Assistant expects.
+
+    A bad argument is the caller's mistake (ServiceValidationError); anything
+    else -- printer unreachable, request rejected, timeout -- is a
+    HomeAssistantError, so the service call fails visibly instead of
+    surfacing a raw aiohttp error.
+    """
+    try:
+        await command
+    except ValueError as exc:
+        raise ServiceValidationError(str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - reported to the caller
+        # A timeout's message is empty; name the error instead.
+        reason = str(exc) or type(exc).__name__
+        raise HomeAssistantError(f"Snapmaker U1 command failed: {reason}") from exc
+
+
 def _register_services(hass: HomeAssistant) -> None:
     """Register integration-level services (called once on first entry setup)."""
 
     async def handle_execute_gcode(call: ServiceCall) -> None:
-        await _get_client(hass, call).execute_gcode(call.data["script"])
+        client = _get_client(hass, call)
+        await _run_command(client.execute_gcode(call.data["script"]))
 
     async def handle_set_bed_temperature(call: ServiceCall) -> None:
-        await _get_client(hass, call).set_bed_temperature(call.data["temperature"])
+        client = _get_client(hass, call)
+        await _run_command(client.set_bed_temperature(call.data["temperature"]))
 
     async def handle_set_nozzle_temperature(call: ServiceCall) -> None:
-        await _get_client(hass, call).set_nozzle_temperature(
-            call.data["temperature"],
-            call.data.get("extruder_index", 0),
+        client = _get_client(hass, call)
+        await _run_command(
+            client.set_nozzle_temperature(
+                call.data["temperature"],
+                call.data.get("extruder_index", 0),
+            )
         )
 
     async def handle_start_print(call: ServiceCall) -> None:
-        await _get_client(hass, call).start_print(call.data["filename"])
+        client = _get_client(hass, call)
+        await _run_command(client.start_print(call.data["filename"]))
 
     hass.services.async_register(
         DOMAIN, SERVICE_EXECUTE_GCODE, handle_execute_gcode, EXECUTE_GCODE_SCHEMA
@@ -126,6 +198,14 @@ def _register_services(hass: HomeAssistant) -> None:
         DOMAIN, SERVICE_START_PRINT, handle_start_print, START_PRINT_SCHEMA
     )
 
+    async def handle_exclude_object(call: ServiceCall) -> None:
+        client = _get_client(hass, call)
+        await _run_command(client.exclude_object(call.data["name"]))
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_EXCLUDE_OBJECT, handle_exclude_object, EXCLUDE_OBJECT_SCHEMA
+    )
+
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Register the bundled dashboard card."""
@@ -136,21 +216,129 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Migrate an entry created by an older version of the integration."""
+    if entry.version > 1:
+        # Created by a newer version; don't guess at its layout.
+        return False
+    if entry.minor_version < 2:
+        updates: dict = {"minor_version": 2}
+        if not is_accessory_entry(entry):
+            await _async_migrate_ids_off_host(hass, entry)
+            unique_id = _current_printer_unique_id(hass, entry)
+            if unique_id is not None:
+                updates["unique_id"] = unique_id
+        hass.config_entries.async_update_entry(entry, **updates)
+        _LOGGER.debug("Migrated %s to version 1.2", entry.title)
+    return True
+
+
+def _current_printer_unique_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
+    """The entry unique ID for its current address, if it is out of date.
+
+    Reconfigure didn't update it before 1.18.0, so an entry moved to a new
+    address still claimed the old one: adding a printer there was refused as a
+    duplicate. None when it is already right or another entry holds it.
+    """
+    host = entry.data.get(CONF_HOST)
+    if not host:
+        return None
+    unique_id = f"snapmaker_u1_{host}_{entry.data.get(CONF_PORT, DEFAULT_PORT)}"
+    if entry.unique_id == unique_id or any(
+        other.unique_id == unique_id
+        for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id
+    ):
+        return None
+    return unique_id
+
+
+async def _async_migrate_ids_off_host(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Re-key a printer's entities and device from its host to the entry ID.
+
+    Up to 1.17.1 every unique ID started with the printer's IP address, so a
+    new address orphaned all entities (new "_2" entity IDs, lost history,
+    broken automations). Renaming in place keeps the entity IDs.
+    """
+    host = entry.data.get(CONF_HOST)
+    if not host:
+        return
+    old_prefix = f"{host}_"
+    new_prefix = unique_id_prefix(entry)
+    registry = er.async_get(hass)
+
+    @callback
+    def _new_unique_id(reg_entry: er.RegistryEntry) -> dict[str, str] | None:
+        if not reg_entry.unique_id.startswith(old_prefix):
+            return None
+        new_unique_id = new_prefix + reg_entry.unique_id[len(old_prefix):]
+        if registry.async_get_entity_id(
+            reg_entry.domain, reg_entry.platform, new_unique_id
+        ):
+            _LOGGER.warning(
+                "Not migrating %s: unique ID %s is already taken",
+                reg_entry.entity_id,
+                new_unique_id,
+            )
+            return None
+        return {"new_unique_id": new_unique_id}
+
+    await er.async_migrate_entries(hass, entry.entry_id, _new_unique_id)
+
+    dev_reg = dr.async_get(hass)
+    device = dev_reg.async_get_device(identifiers={(DOMAIN, host)})
+    if device is not None and entry.entry_id in device.config_entries:
+        new_identifier = printer_device_identifier(entry)
+        dev_reg.async_update_device(
+            device.id,
+            new_identifiers=(device.identifiers - {(DOMAIN, host)}) | {new_identifier},
+        )
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Snapmaker U1 from a config entry."""
+    if is_accessory_entry(entry):
+        return await _async_setup_popstatus(hass, entry)
+
     coordinator = SnapmakerDataUpdateCoordinator(hass, entry)
 
-    if not await coordinator.async_setup():
-        return False
+    try:
+        connected = await coordinator.async_setup()
+    except SnapmakerAuthError as exc:
+        # Home Assistant shows a "Reauthenticate" prompt for a new API key.
+        raise ConfigEntryAuthFailed(str(exc)) from exc
+    if not connected:
+        # Printer off or unreachable: Home Assistant retries setup with
+        # back-off, so the integration recovers on its own once it's back.
+        raise ConfigEntryNotReady(
+            f"Cannot connect to Snapmaker U1 at {entry.data.get('host')}"
+        )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
-    # Register services only once (first loaded entry)
-    if not hass.services.has_service(DOMAIN, SERVICE_EXECUTE_GCODE):
-        _register_services(hass)
+    # Remember the serial number, so discovery can follow the printer to a
+    # new IP address. Saved before the update listener is added: this
+    # mustn't trigger a reload.
+    serial = coordinator.data.serial_number if coordinator.data else None
+    if serial and entry.data.get(CONF_SERIAL) != serial:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_SERIAL: serial}
+        )
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    _apply_temperature_unit(hass, entry)
+    try:
+        # Register services only once (first loaded entry)
+        if not hass.services.has_service(DOMAIN, SERVICE_EXECUTE_GCODE):
+            _register_services(hass)
+
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        _apply_temperature_unit(hass, entry)
+        await async_ensure_card_resource(hass)
+    except Exception:
+        # The WebSocket task and HTTP session are already running: stop them,
+        # or every retry would leave another connection behind.
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        await coordinator.async_shutdown()
+        raise
 
     # Reload the entry if options change (e.g. scan interval)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
@@ -192,6 +380,24 @@ def _apply_temperature_unit(hass: HomeAssistant, entry: ConfigEntry) -> None:
         )
 
 
+async def _async_setup_popstatus(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Set up a BIQU PopStatus light bar or PopKnomi display.
+
+    Independent of the printer: the entities exist right away and show
+    unavailable until the device answers (the client keeps retrying).
+    """
+    client_cls = PopKnomiClient if is_popknomi_entry(entry) else PopStatusClient
+    client = client_cls(entry.data[CONF_HOST], async_get_clientsession(hass))
+    hass.data.setdefault(DATA_POPSTATUS, {})[entry.entry_id] = client
+    client.start()
+    await hass.config_entries.async_forward_entry_setups(
+        entry, _accessory_platforms(entry)
+    )
+    await async_ensure_card_resource(hass)
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+    return True
+
+
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle options update by reloading the entry."""
     await hass.config_entries.async_reload(entry.entry_id)
@@ -199,15 +405,25 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    coordinator: SnapmakerDataUpdateCoordinator = hass.data[DOMAIN].get(
-        entry.entry_id
+    if is_accessory_entry(entry):
+        if not await hass.config_entries.async_unload_platforms(
+            entry, _accessory_platforms(entry)
+        ):
+            return False
+        client = hass.data.get(DATA_POPSTATUS, {}).pop(entry.entry_id, None)
+        if client is not None:
+            await client.stop()
+        return True
+
+    # Unload the entities first so none of them use the client after it stops.
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not unload_ok:
+        return False
+    coordinator: SnapmakerDataUpdateCoordinator | None = hass.data[DOMAIN].pop(
+        entry.entry_id, None
     )
     if coordinator:
         await coordinator.async_shutdown()
-
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
 
     # Unregister services when the last entry is removed
     if not hass.data.get(DOMAIN):
@@ -216,7 +432,19 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_SET_BED_TEMPERATURE,
             SERVICE_SET_NOZZLE_TEMPERATURE,
             SERVICE_START_PRINT,
+            SERVICE_EXCLUDE_OBJECT,
         ):
             hass.services.async_remove(DOMAIN, svc)
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove the dashboard resource when the last printer is removed."""
+    others = [
+        e for e in hass.config_entries.async_entries(DOMAIN) if e.entry_id != entry.entry_id
+    ]
+    if not is_accessory_entry(entry):
+        await async_remove_counters(hass, entry.entry_id)
+    if not others:
+        await async_remove_lovelace_resource(hass)

@@ -1,4 +1,5 @@
 """Declarative entity descriptions for the Snapmaker U1 integration."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import (
     PERCENTAGE,
+    EntityCategory,
     UnitOfLength,
     UnitOfTemperature,
     UnitOfTime,
@@ -23,6 +25,36 @@ from homeassistant.const import (
 from homeassistant.util import dt as dt_util
 
 from .coordinator import SnapmakerDataUpdateCoordinator
+from .maintenance import (
+    FAN_SECONDS,
+    FILAMENT_MM,
+    HEATER_SECONDS,
+    PART_FAN,
+    RUN_SECONDS,
+    extruder_key,
+)
+from .pysnapmaker.const import (
+    DRAGONBREATH_OBJECT,
+    PANDA_BREATH_OBJECT,
+    STATE_CANCELLED,
+    STATE_COMPLETE,
+    STATE_ERROR,
+    STATE_PAUSED,
+    STATE_PRINTING,
+    STATE_STANDBY,
+    TOP_COVER_FILTER_LIFE_HOURS,
+)
+
+# Klipper print_stats states, listed so automations can pick them
+PRINT_STATES = [
+    STATE_STANDBY,
+    STATE_PRINTING,
+    STATE_PAUSED,
+    STATE_COMPLETE,
+    STATE_ERROR,
+    STATE_CANCELLED,
+]
+
 
 # ---------------------------------------------------------------------------
 # Sensor descriptions
@@ -38,6 +70,9 @@ class SnapmakerSensorEntityDescription(SensorEntityDescription):
     # Called with the coordinator; return False to skip creating this entity
     exists_fn: Callable = field(default=lambda coordinator: True)
     extra_attributes_fn: Callable = field(default=lambda self: {})
+    # Write the state at most this often (seconds; 0 = on every update). For
+    # values that change with every push, so they don't flood the recorder.
+    min_update_interval: float = 0
 
 
 # ---------------------------------------------------------------------------
@@ -58,6 +93,7 @@ class SnapmakerBinarySensorEntityDescription(BinarySensorEntityDescription):
 # ---------------------------------------------------------------------------
 # Printer sensors
 # ---------------------------------------------------------------------------
+
 
 def print_eta_calc(self):
     time_remaining = self.coordinator.data.time_remaining
@@ -86,7 +122,14 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         key="print_state",
         translation_key="print_state",
         icon="mdi:printer-3d",
-        value_fn=lambda self: self.coordinator.data.print_stats.state,
+        device_class=SensorDeviceClass.ENUM,
+        options=PRINT_STATES,
+        # An enum sensor must report one of its options
+        value_fn=lambda self: (
+            self.coordinator.data.print_stats.state
+            if self.coordinator.data.print_stats.state in PRINT_STATES
+            else None
+        ),
     ),
     SnapmakerSensorEntityDescription(
         key="print_progress",
@@ -95,8 +138,9 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:progress-check",
         value_fn=lambda self: self.coordinator.data.print_progress_pct,
-        available_fn=lambda self: self.coordinator.data.is_printing
-        or self.coordinator.data.is_paused,
+        available_fn=lambda self: (
+            self.coordinator.data.is_printing or self.coordinator.data.is_paused
+        ),
     ),
     SnapmakerSensorEntityDescription(
         key="current_layer",
@@ -104,8 +148,9 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:layers",
         value_fn=lambda self: self.coordinator.data.print_stats.current_layer,
-        available_fn=lambda self: self.coordinator.data.is_printing
-        or self.coordinator.data.is_paused,
+        available_fn=lambda self: (
+            self.coordinator.data.is_printing or self.coordinator.data.is_paused
+        ),
     ),
     SnapmakerSensorEntityDescription(
         key="total_layers",
@@ -113,8 +158,9 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:layers-triple",
         value_fn=lambda self: self.coordinator.data.print_stats.total_layer,
-        available_fn=lambda self: self.coordinator.data.is_printing
-        or self.coordinator.data.is_paused,
+        available_fn=lambda self: (
+            self.coordinator.data.is_printing or self.coordinator.data.is_paused
+        ),
     ),
     SnapmakerSensorEntityDescription(
         key="print_duration",
@@ -123,11 +169,11 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         native_unit_of_measurement=UnitOfTime.SECONDS,
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:timer",
-        value_fn=lambda self: int(
-            self.coordinator.data.print_stats.print_duration
+        value_fn=lambda self: int(self.coordinator.data.print_stats.print_duration),
+        available_fn=lambda self: (
+            self.coordinator.data.is_printing or self.coordinator.data.is_paused
         ),
-        available_fn=lambda self: self.coordinator.data.is_printing
-        or self.coordinator.data.is_paused,
+        min_update_interval=10,
     ),
     SnapmakerSensorEntityDescription(
         key="total_duration",
@@ -136,11 +182,11 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         native_unit_of_measurement=UnitOfTime.SECONDS,
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:timer-outline",
-        value_fn=lambda self: int(
-            self.coordinator.data.print_stats.total_duration
+        value_fn=lambda self: int(self.coordinator.data.print_stats.total_duration),
+        available_fn=lambda self: (
+            self.coordinator.data.is_printing or self.coordinator.data.is_paused
         ),
-        available_fn=lambda self: self.coordinator.data.is_printing
-        or self.coordinator.data.is_paused,
+        min_update_interval=10,
     ),
     SnapmakerSensorEntityDescription(
         key="time_remaining",
@@ -151,6 +197,7 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         icon="mdi:timer-sand",
         value_fn=lambda self: self.coordinator.data.time_remaining,
         available_fn=lambda self: self.coordinator.data.is_printing,
+        min_update_interval=10,
     ),
     SnapmakerSensorEntityDescription(
         key="print_eta",
@@ -158,8 +205,10 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         device_class=SensorDeviceClass.TIMESTAMP,
         icon="mdi:clock-end",
         value_fn=print_eta_calc,
-        available_fn=lambda self: self.coordinator.data.is_printing
-        and self.coordinator.data.time_remaining is not None,
+        available_fn=lambda self: (
+            self.coordinator.data.is_printing
+            and self.coordinator.data.time_remaining is not None
+        ),
     ),
     SnapmakerSensorEntityDescription(
         key="filament_used",
@@ -167,11 +216,10 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         native_unit_of_measurement=UnitOfLength.MILLIMETERS,
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:tape-measure",
-        value_fn=lambda self: round(
-            self.coordinator.data.print_stats.filament_used, 1
+        value_fn=lambda self: round(self.coordinator.data.print_stats.filament_used, 1),
+        available_fn=lambda self: (
+            self.coordinator.data.is_printing or self.coordinator.data.is_paused
         ),
-        available_fn=lambda self: self.coordinator.data.is_printing
-        or self.coordinator.data.is_paused,
     ),
     SnapmakerSensorEntityDescription(
         key="filament_total",
@@ -184,8 +232,9 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
             if self.coordinator.data.print_stats.filament_total is not None
             else None
         ),
-        available_fn=lambda self: self.coordinator.data.print_stats.filament_total
-        is not None,
+        available_fn=lambda self: (
+            self.coordinator.data.print_stats.filament_total is not None
+        ),
     ),
     SnapmakerSensorEntityDescription(
         key="estimated_time",
@@ -199,17 +248,16 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
             if self.coordinator.data.print_stats.estimated_time is not None
             else None
         ),
-        available_fn=lambda self: self.coordinator.data.print_stats.estimated_time
-        is not None,
+        available_fn=lambda self: (
+            self.coordinator.data.print_stats.estimated_time is not None
+        ),
     ),
     SnapmakerSensorEntityDescription(
         key="filename",
         translation_key="filename",
         icon="mdi:file-code",
         value_fn=lambda self: self.coordinator.data.print_stats.filename or None,
-        available_fn=lambda self: bool(
-            self.coordinator.data.print_stats.filename
-        ),
+        available_fn=lambda self: bool(self.coordinator.data.print_stats.filename),
     ),
     SnapmakerSensorEntityDescription(
         key="bed_temperature",
@@ -254,6 +302,9 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         key="toolhead_position",
         translation_key="toolhead_position",
         icon="mdi:crosshairs-gps",
+        # Changes with every move while printing; off unless you need it.
+        entity_registry_enabled_default=False,
+        min_update_interval=10,
         value_fn=lambda self: (
             f"X{self.coordinator.data.toolhead.position[0]:.2f} "
             f"Y{self.coordinator.data.toolhead.position[1]:.2f} "
@@ -320,9 +371,262 @@ def chamber_label(object_key: str) -> str:
     name = chamber_object_name(object_key).lower()
     for raw, label in _CHAMBER_LABELS.items():
         if name.startswith(raw):
-            rest = name[len(raw):].strip("_").replace("_", " ").title()
+            rest = name[len(raw) :].strip("_").replace("_", " ").title()
             return f"{label} {rest}".strip()
     return name.replace("_", " ").title()
+
+
+# ---------------------------------------------------------------------------
+# Official Top Cover (air purifier); created only while the cover is plugged in
+# ---------------------------------------------------------------------------
+
+# Purifier mode number -> select option
+TOP_COVER_MODES: dict[int, str] = {0: "off", 1: "cooling", 2: "preheat", 3: "keep_warm"}
+
+
+def _top_cover_ready(self) -> bool:
+    data = self.coordinator.data
+    return bool(data.is_ready and data.top_cover and data.top_cover.detected)
+
+
+def _filter_hours(self) -> float:
+    return round(self.coordinator.data.top_cover.filter_seconds / 3600, 1)
+
+
+TOP_COVER_SENSORS: list[SnapmakerSensorEntityDescription] = [
+    SnapmakerSensorEntityDescription(
+        key="top_cover_filter_used",
+        translation_key="top_cover_filter_used",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.HOURS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        icon="mdi:air-filter",
+        value_fn=_filter_hours,
+        available_fn=_top_cover_ready,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="top_cover_filter_life",
+        translation_key="top_cover_filter_life",
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:air-filter",
+        value_fn=lambda self: max(
+            0.0, round(100 - _filter_hours(self) / TOP_COVER_FILTER_LIFE_HOURS * 100, 1)
+        ),
+        available_fn=_top_cover_ready,
+        extra_attributes_fn=lambda self: {
+            "filter_life_hours": TOP_COVER_FILTER_LIFE_HOURS
+        },
+    ),
+    SnapmakerSensorEntityDescription(
+        key="top_cover_circulation_rpm",
+        translation_key="top_cover_circulation_rpm",
+        native_unit_of_measurement="rpm",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:fan",
+        value_fn=lambda self: (
+            None
+            if self.coordinator.data.top_cover.circulation_rpm is None
+            else round(self.coordinator.data.top_cover.circulation_rpm)
+        ),
+        available_fn=_top_cover_ready,
+    ),
+]
+
+
+# ---------------------------------------------------------------------------
+# Extended Firmware / optional Moonraker components
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Print history totals (Moonraker [history], on stock U1 firmware)
+# ---------------------------------------------------------------------------
+
+
+def _history_value(field_name: str, scale: float = 1.0, digits: int | None = None):
+    def fn(self):
+        totals = self.coordinator.data.history_totals
+        if totals is None:
+            return None
+        value = getattr(totals, field_name) * scale
+        return round(value, digits) if digits is not None else value
+
+    return fn
+
+
+def _has_history(coordinator) -> bool:
+    return bool(coordinator.client and coordinator.client.has_history)
+
+
+def _history_available(self) -> bool:
+    return self.coordinator.data.history_totals is not None
+
+
+HISTORY_SENSORS: list[SnapmakerSensorEntityDescription] = [
+    SnapmakerSensorEntityDescription(
+        key="total_prints",
+        translation_key="total_prints",
+        icon="mdi:counter",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=lambda self: (
+            None
+            if self.coordinator.data.history_totals is None
+            else self.coordinator.data.history_totals.total_jobs
+        ),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="total_print_time",
+        translation_key="total_print_time",
+        icon="mdi:printer-3d-nozzle",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_unit_of_measurement=UnitOfTime.HOURS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_history_value("total_print_time", digits=0),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="total_job_time",
+        translation_key="total_job_time",
+        icon="mdi:timer-outline",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_unit_of_measurement=UnitOfTime.HOURS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_registry_enabled_default=False,
+        value_fn=_history_value("total_time", digits=0),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="total_filament_used",
+        translation_key="total_filament_used",
+        icon="mdi:tape-measure",
+        device_class=SensorDeviceClass.DISTANCE,
+        native_unit_of_measurement=UnitOfLength.MILLIMETERS,
+        suggested_unit_of_measurement=UnitOfLength.METERS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        value_fn=_history_value("total_filament_used", digits=0),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+    SnapmakerSensorEntityDescription(
+        key="longest_print",
+        translation_key="longest_print",
+        icon="mdi:timer-star-outline",
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_unit_of_measurement=UnitOfTime.HOURS,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=_history_value("longest_print", digits=0),
+        available_fn=_history_available,
+        exists_fn=_has_history,
+    ),
+]
+
+
+# ---------------------------------------------------------------------------
+# Maintenance counters (counted by Home Assistant, see maintenance.py)
+# ---------------------------------------------------------------------------
+
+# Write these at most once a minute: they change on every update while the
+# printer is heating.
+_MAINTENANCE_WRITE_INTERVAL = 60
+
+
+def _maintenance_value(part: str, name: str, digits: int = 0):
+    def fn(self):
+        return round(self.coordinator.maintenance.value(part, name), digits)
+
+    return fn
+
+
+def nozzle_maintenance_sensors(index: int) -> list[SnapmakerSensorEntityDescription]:
+    """Heater time, filament used and part fan time for nozzle T<index>."""
+    key = extruder_key(index)
+    return [
+        SnapmakerSensorEntityDescription(
+            key=f"{key}_heater_time",
+            name=f"T{index} Heater Time",
+            icon="mdi:fire-circle",
+            device_class=SensorDeviceClass.DURATION,
+            native_unit_of_measurement=UnitOfTime.SECONDS,
+            suggested_unit_of_measurement=UnitOfTime.HOURS,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=_maintenance_value(key, HEATER_SECONDS),
+            min_update_interval=_MAINTENANCE_WRITE_INTERVAL,
+        ),
+        SnapmakerSensorEntityDescription(
+            key=f"{key}_filament_total",
+            name=f"T{index} Filament Total",
+            icon="mdi:printer-3d-nozzle-outline",
+            device_class=SensorDeviceClass.DISTANCE,
+            native_unit_of_measurement=UnitOfLength.MILLIMETERS,
+            suggested_unit_of_measurement=UnitOfLength.METERS,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=_maintenance_value(key, FILAMENT_MM),
+            min_update_interval=_MAINTENANCE_WRITE_INTERVAL,
+        ),
+        SnapmakerSensorEntityDescription(
+            key=f"{key}_fan_run_time",
+            name=f"T{index} Part Fan Run Time",
+            icon="mdi:fan-clock",
+            device_class=SensorDeviceClass.DURATION,
+            native_unit_of_measurement=UnitOfTime.SECONDS,
+            suggested_unit_of_measurement=UnitOfTime.HOURS,
+            state_class=SensorStateClass.TOTAL_INCREASING,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=_maintenance_value(key, FAN_SECONDS),
+            min_update_interval=_MAINTENANCE_WRITE_INTERVAL,
+        ),
+    ]
+
+
+PART_FAN_RUN_TIME_SENSOR = SnapmakerSensorEntityDescription(
+    key="part_fan_run_time",
+    translation_key="part_fan_run_time",
+    icon="mdi:fan-clock",
+    device_class=SensorDeviceClass.DURATION,
+    native_unit_of_measurement=UnitOfTime.SECONDS,
+    suggested_unit_of_measurement=UnitOfTime.HOURS,
+    state_class=SensorStateClass.TOTAL_INCREASING,
+    entity_category=EntityCategory.DIAGNOSTIC,
+    value_fn=_maintenance_value(PART_FAN, RUN_SECONDS),
+    min_update_interval=_MAINTENANCE_WRITE_INTERVAL,
+)
+
+
+EXCLUDE_OBJECT_SENSOR = SnapmakerSensorEntityDescription(
+    key="current_object",
+    translation_key="current_object",
+    icon="mdi:cube-outline",
+    value_fn=lambda self: self.coordinator.data.exclude_object.current,
+    extra_attributes_fn=lambda self: {
+        "objects": self.coordinator.data.exclude_object.objects,
+        "excluded_objects": self.coordinator.data.exclude_object.excluded,
+    },
+)
+
+TIMELAPSE_SENSOR = SnapmakerSensorEntityDescription(
+    key="last_timelapse",
+    translation_key="last_timelapse",
+    icon="mdi:filmstrip",
+    value_fn=lambda self: self.coordinator.data.last_timelapse,
+    extra_attributes_fn=lambda self: (
+        {
+            "url": self.coordinator.client.timelapse_url(
+                self.coordinator.data.last_timelapse
+            )
+        }
+        if self.coordinator.data.last_timelapse
+        else {}
+    ),
+)
 
 
 # ---------------------------------------------------------------------------
@@ -384,3 +688,129 @@ PRINTER_BINARY_SENSORS: list[SnapmakerBinarySensorEntityDescription] = [
         },
     ),
 ]
+
+
+# ---------------------------------------------------------------------------
+# Chamber heater devices: the state the panda_breath / dragonbreath Klipper
+# modules report about the heater itself. Keys start with "heater_<object>_"
+# like the heater's own entities, so the card finds them by role.
+# ---------------------------------------------------------------------------
+
+
+def _chamber_device(self, key: str):
+    return self.coordinator.data.chamber_devices.get(key)
+
+
+def chamber_device_binary_sensors(
+    key: str,
+) -> list[SnapmakerBinarySensorEntityDescription]:
+    """Binary sensors for a "panda_breath" or "dragonbreath" Klipper module."""
+    label = chamber_label(key)
+    descriptions = [
+        SnapmakerBinarySensorEntityDescription(
+            key=f"heater_{key}_connected",
+            name=f"{label} Connected",
+            device_class=BinarySensorDeviceClass.CONNECTIVITY,
+            entity_category=EntityCategory.DIAGNOSTIC,
+            value_fn=lambda self: _chamber_device(self, key).connected,
+        )
+    ]
+    if key == DRAGONBREATH_OBJECT:
+        descriptions.append(
+            SnapmakerBinarySensorEntityDescription(
+                key=f"heater_{key}_fault",
+                name=f"{label} Fault",
+                device_class=BinarySensorDeviceClass.PROBLEM,
+                icon="mdi:alert-octagon",
+                # Inhibited: the device's safety model is holding the heater off
+                value_fn=lambda self: bool(
+                    _chamber_device(self, key).fault
+                    or _chamber_device(self, key).inhibited
+                ),
+                extra_attributes_fn=lambda self: {
+                    "reason": _chamber_device(self, key).fault_reason,
+                    "inhibited": _chamber_device(self, key).inhibited,
+                    "chamber_sensor": _chamber_device(self, key).chamber_status,
+                    "heater_element": _chamber_device(self, key).element_status,
+                },
+            )
+        )
+    if key == PANDA_BREATH_OBJECT:
+        descriptions.append(
+            SnapmakerBinarySensorEntityDescription(
+                key=f"heater_{key}_drying",
+                name=f"{label} Drying",
+                device_class=BinarySensorDeviceClass.RUNNING,
+                icon="mdi:tumble-dryer",
+                value_fn=lambda self: _chamber_device(self, key).drying,
+                extra_attributes_fn=lambda self: {
+                    "temperature": _chamber_device(self, key).drying_temperature,
+                    "hours": _chamber_device(self, key).drying_hours,
+                    "remaining_seconds": _chamber_device(self, key).drying_remaining
+                    if _chamber_device(self, key).drying
+                    else 0,
+                },
+            )
+        )
+    return descriptions
+
+
+def _drying_minutes_left(self, key: str) -> int | None:
+    device = _chamber_device(self, key)
+    if not device.drying:
+        return 0
+    if device.drying_remaining is None:
+        return None
+    # Round up so "1 min" shows until the cycle really ends
+    return -(-device.drying_remaining // 60)
+
+
+def chamber_device_sensors(key: str) -> list[SnapmakerSensorEntityDescription]:
+    """Sensors for a "panda_breath" or "dragonbreath" Klipper module."""
+    label = chamber_label(key)
+    if key == PANDA_BREATH_OBJECT:
+        return [
+            SnapmakerSensorEntityDescription(
+                key=f"heater_{key}_drying_time_left",
+                name=f"{label} Drying Time Left",
+                device_class=SensorDeviceClass.DURATION,
+                native_unit_of_measurement=UnitOfTime.MINUTES,
+                icon="mdi:timer-sand",
+                value_fn=lambda self: _drying_minutes_left(self, key),
+            )
+        ]
+    if key == DRAGONBREATH_OBJECT:
+        return [
+            SnapmakerSensorEntityDescription(
+                key=f"heater_{key}_element_temp",
+                name=f"{label} Heater Element",
+                device_class=SensorDeviceClass.TEMPERATURE,
+                native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+                state_class=SensorStateClass.MEASUREMENT,
+                icon="mdi:heating-coil",
+                entity_registry_enabled_default=False,
+                value_fn=lambda self: _chamber_device(self, key).element_temperature,
+                min_update_interval=10,
+            ),
+            SnapmakerSensorEntityDescription(
+                key=f"heater_{key}_blower",
+                name=f"{label} Blower",
+                native_unit_of_measurement=PERCENTAGE,
+                state_class=SensorStateClass.MEASUREMENT,
+                icon="mdi:fan",
+                entity_registry_enabled_default=False,
+                value_fn=lambda self: _chamber_device(self, key).blower_percent,
+                extra_attributes_fn=lambda self: {
+                    "reason": _chamber_device(self, key).blower_reason,
+                },
+            ),
+            SnapmakerSensorEntityDescription(
+                key=f"heater_{key}_firmware",
+                name=f"{label} Firmware",
+                icon="mdi:chip",
+                entity_category=EntityCategory.DIAGNOSTIC,
+                entity_registry_enabled_default=False,
+                value_fn=lambda self: _chamber_device(self, key).firmware_version,
+            ),
+        ]
+    return []

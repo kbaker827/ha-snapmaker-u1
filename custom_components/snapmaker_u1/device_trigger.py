@@ -1,6 +1,6 @@
 """Device automation triggers for the Snapmaker U1 integration.
 
-Registers five triggers so users can create HA automations based on
+Registers seven triggers so users can create HA automations based on
 print-state transitions without having to listen to raw event bus events.
 
 Trigger types (appear in the Automations UI under the device):
@@ -9,6 +9,8 @@ Trigger types (appear in the Automations UI under the device):
   - print_failed
   - print_paused
   - print_cancelled
+  - first_layer_started (heating and probing done, printing has begun)
+  - first_layer_complete
 """
 from __future__ import annotations
 
@@ -18,10 +20,13 @@ from homeassistant.components.homeassistant.triggers import event as event_trigg
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_DEVICE_ID, CONF_DOMAIN, CONF_PLATFORM, CONF_TYPE
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.trigger import TriggerActionType, TriggerInfo
 
 from .const import DOMAIN
 from .pysnapmaker.const import (
+    EVENT_FIRST_LAYER_COMPLETE,
+    EVENT_FIRST_LAYER_STARTED,
     EVENT_PRINT_CANCELLED,
     EVENT_PRINT_COMPLETE,
     EVENT_PRINT_FAILED,
@@ -36,6 +41,8 @@ _TRIGGER_EVENT_MAP: dict[str, str] = {
     "print_failed": EVENT_PRINT_FAILED,
     "print_paused": EVENT_PRINT_PAUSED,
     "print_cancelled": EVENT_PRINT_CANCELLED,
+    "first_layer_started": EVENT_FIRST_LAYER_STARTED,
+    "first_layer_complete": EVENT_FIRST_LAYER_COMPLETE,
 }
 
 TRIGGER_SCHEMA = DEVICE_TRIGGER_BASE_SCHEMA.extend(
@@ -49,6 +56,12 @@ async def async_get_triggers(
     hass: HomeAssistant, device_id: str
 ) -> list[dict]:
     """Return a list of triggers for the given device."""
+    device = dr.async_get(hass).async_get(device_id)
+    if device is not None and any(
+        domain == DOMAIN and str(ident).startswith(("popstatus_", "popknomi_"))
+        for domain, ident in device.identifiers
+    ):
+        return []  # print triggers belong to the printer, not its accessories
     return [
         {
             CONF_PLATFORM: "device",

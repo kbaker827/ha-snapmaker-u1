@@ -3,6 +3,10 @@
 Provides:
   - PrintFileSelect  – choose a G-code file to print (starts print on select)
   - ActiveToolSelect – switch the active extruder (only on multi-extruder printers)
+  - TopCoverModeSelect – official Top Cover purifier mode (cooling / keep warm)
+  - PopStatusLightModeSelect – BIQU PopStatus Simple / Advanced light mode
+  - PopKnomiSettingSelect – BIQU PopKnomi progress / error / screen-off settings
+  - ExcludeObjectSelect – skip one labelled object of the running print
 """
 from __future__ import annotations
 
@@ -14,8 +18,19 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .const import DOMAIN, is_popknomi_entry, is_popstatus_entry, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
+from .definitions import TOP_COVER_MODES
+from .firmware_controls import FirmwareSelect, firmware_select_descriptions
+from .popstatus_entity import PopStatusEntity, get_popstatus
+from .pysnapmaker.popstatus import (
+    POPKNOMI_ERROR_DISPLAY,
+    POPKNOMI_PRINT_PROGRESS,
+    POPKNOMI_SCREEN_OFF,
+    POPSTATUS_LIGHT_MODES,
+    PopKnomiClient,
+    PopStatusClient,
+)
 from .sensor import SnapmakerBaseEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,14 +42,49 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Snapmaker U1 select entities from a config entry."""
+    if is_popstatus_entry(entry):
+        async_add_entities(
+            [PopStatusLightModeSelect(hass, entry, get_popstatus(hass, entry))]
+        )
+        return
+    if is_popknomi_entry(entry):
+        client: PopKnomiClient = get_popstatus(hass, entry)
+        async_add_entities(
+            [
+                PopKnomiSettingSelect(
+                    hass, entry, client, "print_progress", "mdi:progress-clock",
+                    POPKNOMI_PRINT_PROGRESS, client.set_print_progress,
+                ),
+                PopKnomiSettingSelect(
+                    hass, entry, client, "error_display", "mdi:alert-circle-outline",
+                    POPKNOMI_ERROR_DISPLAY, client.set_error_display,
+                ),
+                PopKnomiSettingSelect(
+                    hass, entry, client, "screen_off", "mdi:monitor-off",
+                    POPKNOMI_SCREEN_OFF, client.set_screen_off,
+                ),
+            ]
+        )
+        return
+
     coordinator: SnapmakerDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
     entities: list[SelectEntity] = [PrintFileSelect(coordinator)]
+    # Tangle and AI detection sensitivity (Snapmaker firmware)
+    entities.extend(
+        FirmwareSelect(coordinator, d) for d in firmware_select_descriptions(coordinator)
+    )
 
     # Add active tool selector only for multi-extruder setups
     extruder_count = coordinator.data.extruder_count if coordinator.data else 0
     if extruder_count > 1:
         entities.append(ActiveToolSelect(coordinator, extruder_count))
+
+    if coordinator.client and coordinator.client.has_top_cover:
+        entities.append(TopCoverModeSelect(coordinator))
+
+    if coordinator.client and coordinator.client.has_exclude_object:
+        entities.append(ExcludeObjectSelect(coordinator))
 
     async_add_entities(entities)
 
@@ -48,8 +98,8 @@ class PrintFileSelect(SnapmakerBaseEntity, SelectEntity):
 
     def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
         super().__init__(coordinator)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_print_file"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}print_file"
 
     @property
     def options(self) -> list[str]:
@@ -70,7 +120,7 @@ class PrintFileSelect(SnapmakerBaseEntity, SelectEntity):
     @property
     def available(self) -> bool:
         """Available when printer is ready and file list is populated."""
-        if not self.coordinator.data:
+        if not super().available or not self.coordinator.data:
             return False
         return self.coordinator.data.is_ready and bool(
             self.coordinator.data.available_files
@@ -107,8 +157,8 @@ class ActiveToolSelect(SnapmakerBaseEntity, SelectEntity):
         extruder_count: int,
     ) -> None:
         super().__init__(coordinator)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_active_tool"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}active_tool"
         self._options = [f"T{i}" for i in range(extruder_count)]
         self._current_tool: str = "T0"
 
@@ -135,18 +185,168 @@ class ActiveToolSelect(SnapmakerBaseEntity, SelectEntity):
 
     @property
     def available(self) -> bool:
-        return bool(self.coordinator.data and self.coordinator.data.is_ready)
+        return bool(
+            super().available and self.coordinator.data and self.coordinator.data.is_ready
+        )
 
     async def async_select_option(self, option: str) -> None:
         """Switch to the selected tool."""
         client = self.coordinator.client
         if client is None:
-            _LOGGER.warning("Cannot switch tool – client not available")
-            return
+            raise HomeAssistantError("Snapmaker U1 is not connected")
+        data = self.coordinator.data
+        if data and (data.is_printing or data.is_paused):
+            # T<n> is a physical tool change on the U1, even mid-print.
+            raise ServiceValidationError(
+                "Can't change tools while a print is running or paused"
+            )
         try:
-            index = int(option[1:])  # Strip the "T" prefix
-            await client.set_active_tool(index)
-            self._current_tool = option
-            self.async_write_ha_state()
+            await client.set_active_tool(int(option[1:]))  # Strip the "T" prefix
         except Exception as exc:
-            _LOGGER.error("Error switching to tool %s: %s", option, exc)
+            raise HomeAssistantError(f"Could not switch to tool {option}: {exc}") from exc
+        self._current_tool = option
+        self.async_write_ha_state()
+
+
+class TopCoverModeSelect(SnapmakerBaseEntity, SelectEntity):
+    """Purifier mode of the official Top Cover."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "top_cover_mode"
+    _attr_icon = "mdi:air-purifier"
+    _attr_options = list(TOP_COVER_MODES.values())
+
+    def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
+        super().__init__(coordinator)
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}top_cover_mode_select"
+
+    @property
+    def current_option(self) -> str | None:
+        cover = self.coordinator.data.top_cover if self.coordinator.data else None
+        return TOP_COVER_MODES.get(cover.mode) if cover else None
+
+    @property
+    def available(self) -> bool:
+        data = self.coordinator.data
+        return bool(
+            super().available
+            and data
+            and data.is_ready
+            and data.top_cover
+            and data.top_cover.detected
+        )
+
+    async def async_select_option(self, option: str) -> None:
+        mode = next((m for m, name in TOP_COVER_MODES.items() if name == option), None)
+        client = self.coordinator.client
+        if mode is None or client is None:
+            raise ServiceValidationError(f"Cannot set Top Cover mode {option}")
+        try:
+            await client.set_top_cover_mode(mode)
+        except Exception as exc:
+            raise HomeAssistantError(f"Could not set Top Cover mode: {exc}") from exc
+
+
+class PopStatusLightModeSelect(PopStatusEntity, SelectEntity):
+    """PopStatus light mode: Simple (one style) or Advanced (per printer state)."""
+
+    _attr_icon = "mdi:led-strip-variant"
+    _attr_options = list(POPSTATUS_LIGHT_MODES.values())
+
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, client: PopStatusClient
+    ) -> None:
+        super().__init__(hass, entry, client, "light_mode")
+
+    @property
+    def current_option(self) -> str | None:
+        return POPSTATUS_LIGHT_MODES.get(self.popstatus.data.light_mode)
+
+    async def async_select_option(self, option: str) -> None:
+        mode = next((m for m, name in POPSTATUS_LIGHT_MODES.items() if name == option), None)
+        if mode is None:
+            raise ServiceValidationError(f"Unknown PopStatus light mode {option}")
+        try:
+            await self.popstatus.set_light_mode(mode)
+        except ConnectionError as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
+
+class PopKnomiSettingSelect(PopStatusEntity, SelectEntity):
+    """One of the PopKnomi display settings (``attr`` on its data)."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        client: PopKnomiClient,
+        attr: str,
+        icon: str,
+        choices: dict[int, str],
+        setter,
+    ) -> None:
+        super().__init__(hass, entry, client, attr)
+        self._data_attr = attr
+        self._choices = choices
+        self._setter = setter
+        self._attr_icon = icon
+        self._attr_options = list(choices.values())
+
+    @property
+    def current_option(self) -> str | None:
+        return self._choices.get(getattr(self.popstatus.data, self._data_attr))
+
+    async def async_select_option(self, option: str) -> None:
+        value = next((v for v, name in self._choices.items() if name == option), None)
+        if value is None:
+            raise ServiceValidationError(f"Unknown option {option}")
+        try:
+            await self._setter(value)
+        except ConnectionError as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
+
+class ExcludeObjectSelect(SnapmakerBaseEntity, SelectEntity):
+    """Choose an object of the running print to stop printing (EXCLUDE_OBJECT).
+
+    Lists the objects that are still being printed; picking one excludes it
+    straight away, which can't be undone for this print.
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "exclude_object"
+    _attr_icon = "mdi:cube-off-outline"
+
+    def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
+        super().__init__(coordinator)
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}exclude_object"
+
+    @property
+    def options(self) -> list[str]:
+        data = self.coordinator.data
+        return data.exclude_object.remaining if data and data.exclude_object else []
+
+    @property
+    def current_option(self) -> str | None:
+        return None  # an action, not a setting
+
+    @property
+    def available(self) -> bool:
+        data = self.coordinator.data
+        return bool(
+            super().available
+            and data
+            and (data.is_printing or data.is_paused)
+            and self.options
+        )
+
+    async def async_select_option(self, option: str) -> None:
+        client = self.coordinator.client
+        if client is None:
+            raise HomeAssistantError("Printer not connected")
+        try:
+            await client.exclude_object(option)
+        except ValueError as exc:
+            raise ServiceValidationError(str(exc)) from exc

@@ -14,17 +14,32 @@ from homeassistant.components.number import (
     NumberEntity,
     NumberEntityDescription,
     NumberMode,
+    RestoreNumber,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfTemperature, PERCENTAGE
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfTemperature,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .const import DOMAIN, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label, chamber_object_name
 from .pysnapmaker.client import SnapmakerClient
+from .pysnapmaker.const import (
+    PANDA_BREATH_DRY_HOURS_MAX,
+    PANDA_BREATH_DRY_HOURS_MIN,
+    PANDA_BREATH_DRY_TEMP_MAX,
+    PANDA_BREATH_OBJECT,
+)
+from .maintenance import extruder_key
+from .pysnapmaker import extras_status as ex
+from .pysnapmaker.snapmaker_status import CAVITY_FAN_OBJECT
 from .sensor import SnapmakerBaseEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,6 +52,41 @@ class SnapmakerNumberEntityDescription(NumberEntityDescription):
     value_fn: Callable | None = None
     set_fn: Callable[[SnapmakerClient, float], Coroutine[Any, Any, None]] | None = None
     available_fn: Callable = field(default=lambda coordinator: True)
+
+
+# The U1's cavity (chamber) fan, a Klipper fan_generic
+CAVITY_FAN_NUMBER = SnapmakerNumberEntityDescription(
+    key="cavity_fan",
+    name="Cavity Fan",
+    native_unit_of_measurement=PERCENTAGE,
+    native_min_value=0,
+    native_max_value=100,
+    native_step=1,
+    mode=NumberMode.SLIDER,
+    icon="mdi:fan",
+    value_fn=lambda coordinator: (
+        coordinator.data.cavity_fan.speed if coordinator.data.cavity_fan else None
+    ),
+    set_fn=lambda client, v: client.set_cavity_fan(v),
+    available_fn=lambda coordinator: coordinator.data.is_ready,
+)
+
+def tangle_factor_number(index: int) -> SnapmakerNumberEntityDescription:
+    """Tangle detection factor of nozzle T<index>: higher waits for more
+    filament slip before stopping (fewer false alarms, later detection)."""
+    return SnapmakerNumberEntityDescription(
+        key=f"{extruder_key(index)}_tangle_factor",
+        name=f"T{index} Tangle Detection Factor",
+        icon="mdi:knot",
+        entity_category=EntityCategory.CONFIG,
+        native_min_value=ex.TANGLE_FACTOR_MIN,
+        native_max_value=ex.TANGLE_FACTOR_MAX,
+        native_step=0.1,
+        mode=NumberMode.BOX,
+        value_fn=lambda coordinator: coordinator.data.tangle_factors.get(index),
+        set_fn=lambda client, v: client.set_tangle_factor(index, v),
+        available_fn=lambda coordinator: coordinator.data.is_ready,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +149,55 @@ STATIC_NUMBER_DESCRIPTIONS: list[SnapmakerNumberEntityDescription] = [
 ]
 
 
+def _top_cover_ready(coordinator: SnapmakerDataUpdateCoordinator) -> bool:
+    data = coordinator.data
+    return bool(data.is_ready and data.top_cover and data.top_cover.detected)
+
+
+TOP_COVER_NUMBERS: list[SnapmakerNumberEntityDescription] = [
+    SnapmakerNumberEntityDescription(
+        key="top_cover_exhaust_fan",
+        translation_key="top_cover_exhaust_fan",
+        native_unit_of_measurement=PERCENTAGE,
+        native_min_value=0,
+        native_max_value=100,
+        native_step=1,
+        mode=NumberMode.SLIDER,
+        icon="mdi:fan-chevron-up",
+        value_fn=lambda coordinator: round(coordinator.data.top_cover.exhaust_speed * 100),
+        set_fn=lambda client, v: client.set_top_cover_fan("exhaust", v),
+        available_fn=_top_cover_ready,
+    ),
+    SnapmakerNumberEntityDescription(
+        key="top_cover_circulation_fan",
+        translation_key="top_cover_circulation_fan",
+        native_unit_of_measurement=PERCENTAGE,
+        native_min_value=0,
+        native_max_value=100,
+        native_step=1,
+        mode=NumberMode.SLIDER,
+        icon="mdi:fan-auto",
+        value_fn=lambda coordinator: round(coordinator.data.top_cover.circulation_speed * 100),
+        set_fn=lambda client, v: client.set_top_cover_fan("inner", v),
+        available_fn=_top_cover_ready,
+    ),
+]
+
+
+# Spoolman spool ID; 0 clears the active spool
+ACTIVE_SPOOL_NUMBER = SnapmakerNumberEntityDescription(
+    key="active_spool",
+    translation_key="active_spool",
+    native_min_value=0,
+    native_max_value=999999,
+    native_step=1,
+    mode=NumberMode.BOX,
+    icon="mdi:printer-3d-nozzle-heat",
+    value_fn=lambda coordinator: coordinator.data.active_spool_id or 0,
+    set_fn=lambda client, v: client.set_active_spool(int(v)),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -112,6 +211,8 @@ async def async_setup_entry(
     # Static entities (bed temp, fan speed, speed factor, flow rate)
     for desc in STATIC_NUMBER_DESCRIPTIONS:
         entities.append(SnapmakerNumberEntity(coordinator, desc))
+    if coordinator.client and coordinator.client.has_object(CAVITY_FAN_OBJECT):
+        entities.append(SnapmakerNumberEntity(coordinator, CAVITY_FAN_NUMBER))
 
     # Per-extruder nozzle temperature setpoints
     extruder_count = max(
@@ -136,6 +237,9 @@ async def async_setup_entry(
         entities.append(
             SnapmakerExtruderNumberEntity(coordinator, desc, extruder_key, label)
         )
+        # Tangle detection factor (Snapmaker filament_entangle_detect)
+        if coordinator.client and coordinator.client.has_tangle_sensor(i):
+            entities.append(SnapmakerNumberEntity(coordinator, tangle_factor_number(i)))
 
     # Chamber heater targets (Panda Breath / DragonBreath); 0 turns it off
     heater_keys = coordinator.client.chamber_heater_keys if coordinator.client else []
@@ -157,7 +261,60 @@ async def async_setup_entry(
         )
         entities.append(SnapmakerNumberEntity(coordinator, desc))
 
+    # Panda Breath filament drying settings, used by its Start Drying button
+    if coordinator.client and PANDA_BREATH_OBJECT in coordinator.client.chamber_device_keys:
+        entities.extend(
+            SnapmakerSettingNumber(coordinator, d) for d in panda_breath_drying_numbers()
+        )
+
+    # Moonraker Spoolman: the spool loaded on the printer
+    if coordinator.client and coordinator.client.has_spoolman:
+        entities.append(SnapmakerNumberEntity(coordinator, ACTIVE_SPOOL_NUMBER))
+
+    # Official Top Cover fans
+    if coordinator.client and coordinator.client.has_top_cover:
+        entities.extend(SnapmakerNumberEntity(coordinator, d) for d in TOP_COVER_NUMBERS)
+
     async_add_entities(entities)
+
+
+def panda_breath_drying_numbers() -> list[SnapmakerNumberEntityDescription]:
+    key = PANDA_BREATH_OBJECT
+
+    async def set_temperature(client: SnapmakerClient, value: float) -> None:
+        client.drying_temperature = value
+
+    async def set_hours(client: SnapmakerClient, value: float) -> None:
+        client.drying_hours = value
+
+    return [
+        SnapmakerNumberEntityDescription(
+            key=f"heater_{key}_drying_temperature",
+            name=f"{chamber_label(key)} Drying Temperature",
+            device_class=NumberDeviceClass.TEMPERATURE,
+            native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+            native_min_value=20,
+            native_max_value=PANDA_BREATH_DRY_TEMP_MAX,
+            native_step=1,
+            mode=NumberMode.BOX,
+            icon="mdi:thermometer",
+            value_fn=lambda coordinator: coordinator.client.drying_temperature,
+            set_fn=set_temperature,
+        ),
+        SnapmakerNumberEntityDescription(
+            key=f"heater_{key}_drying_hours",
+            name=f"{chamber_label(key)} Drying Time",
+            device_class=NumberDeviceClass.DURATION,
+            native_unit_of_measurement=UnitOfTime.HOURS,
+            native_min_value=PANDA_BREATH_DRY_HOURS_MIN,
+            native_max_value=PANDA_BREATH_DRY_HOURS_MAX,
+            native_step=1,
+            mode=NumberMode.BOX,
+            icon="mdi:timer-outline",
+            value_fn=lambda coordinator: coordinator.client.drying_hours,
+            set_fn=set_hours,
+        ),
+    ]
 
 
 def _make_chamber_heater_value_fn(heater_key: str) -> Callable:
@@ -208,8 +365,8 @@ class SnapmakerNumberEntity(SnapmakerBaseEntity, NumberEntity):
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_{description.key}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}{description.key}"
 
     @property
     def native_value(self) -> float | None:
@@ -222,10 +379,19 @@ class SnapmakerNumberEntity(SnapmakerBaseEntity, NumberEntity):
 
     @property
     def available(self) -> bool:
+        if not super().available:
+            return False
         try:
             return self.entity_description.available_fn(self.coordinator)
         except Exception:
             return True
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        if self.entity_description.key != CAVITY_FAN_NUMBER.key:
+            return None
+        fan = self.coordinator.data.cavity_fan if self.coordinator.data else None
+        return {"rpm": fan.rpm if fan else None}
 
     async def async_set_native_value(self, value: float) -> None:
         """Handle the user changing the value in HA."""
@@ -233,17 +399,31 @@ class SnapmakerNumberEntity(SnapmakerBaseEntity, NumberEntity):
             return
         client = self.coordinator.client
         if client is None:
-            _LOGGER.warning("Cannot set value – client not available")
-            return
+            raise HomeAssistantError("Snapmaker U1 is not connected")
         try:
             await self.entity_description.set_fn(client, value)
         except ValueError as exc:
             # e.g. a chamber heater target below Klipper's min_temp
             raise ServiceValidationError(str(exc)) from exc
         except Exception as exc:
-            _LOGGER.error(
-                "Error setting %s to %s: %s", self.entity_description.key, value, exc
-            )
+            raise HomeAssistantError(
+                f"Could not set {self.entity_description.key} to {value}: {exc}"
+            ) from exc
+
+
+class SnapmakerSettingNumber(SnapmakerNumberEntity, RestoreNumber):
+    """A setting kept in Home Assistant (not on the printer); survives restarts."""
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_number_data()
+        client = self.coordinator.client
+        if last is not None and last.native_value is not None and client is not None:
+            await self.entity_description.set_fn(client, last.native_value)
+
+    async def async_set_native_value(self, value: float) -> None:
+        await super().async_set_native_value(value)
+        self.async_write_ha_state()
 
 
 class SnapmakerExtruderNumberEntity(SnapmakerNumberEntity):
@@ -257,6 +437,6 @@ class SnapmakerExtruderNumberEntity(SnapmakerNumberEntity):
         label: str,
     ) -> None:
         super().__init__(coordinator, description)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_{extruder_key}_target_setpoint"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}{extruder_key}_target_setpoint"
         self._attr_name = f"{label} Target Temperature"

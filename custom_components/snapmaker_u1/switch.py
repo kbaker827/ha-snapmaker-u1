@@ -11,11 +11,13 @@ import logging
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .const import DOMAIN, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label, chamber_object_name
+from .firmware_controls import FirmwareSwitch, firmware_switch_descriptions
 from .sensor import SnapmakerBaseEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,6 +33,13 @@ async def async_setup_entry(
     entities: list[SwitchEntity] = [WorkLightSwitch(coordinator)]
     filter_keys = coordinator.client.chamber_filter_keys if coordinator.client else []
     entities.extend(ChamberFilterSwitch(coordinator, key) for key in filter_keys)
+    # Only the full timelapse plugin can be switched (not the firmware stub)
+    if coordinator.client and coordinator.client.has_timelapse_control:
+        entities.append(TimelapseSwitch(coordinator))
+    # Snapmaker print preferences and AI defect detection
+    entities.extend(
+        FirmwareSwitch(coordinator, d) for d in firmware_switch_descriptions(coordinator)
+    )
     async_add_entities(entities)
 
 
@@ -43,8 +52,8 @@ class WorkLightSwitch(SnapmakerBaseEntity, SwitchEntity):
 
     def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
         super().__init__(coordinator)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_work_light"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}work_light"
         self._optimistic_state: bool | None = None
 
     @property
@@ -58,7 +67,9 @@ class WorkLightSwitch(SnapmakerBaseEntity, SwitchEntity):
 
     @property
     def available(self) -> bool:
-        return bool(self.coordinator.data and self.coordinator.data.is_ready)
+        return bool(
+            super().available and self.coordinator.data and self.coordinator.data.is_ready
+        )
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -79,17 +90,16 @@ class WorkLightSwitch(SnapmakerBaseEntity, SwitchEntity):
     async def _set_light(self, on: bool) -> None:
         client = self.coordinator.client
         if client is None:
-            _LOGGER.warning("Cannot toggle work light – client not available")
-            return
+            raise HomeAssistantError("Snapmaker U1 is not connected")
         try:
             await client.set_work_light(on)
-            # Optimistic update – Moonraker doesn't report M355 state back
-            self._optimistic_state = on
-            if self.coordinator.data:
-                self.coordinator.data.work_light_on = on
-            self.async_write_ha_state()
         except Exception as exc:
-            _LOGGER.error("Error toggling work light: %s", exc)
+            raise HomeAssistantError(f"Could not switch the work light: {exc}") from exc
+        # Optimistic update – Moonraker doesn't report M355 state back
+        self._optimistic_state = on
+        if self.coordinator.data:
+            self.coordinator.data.work_light_on = on
+        self.async_write_ha_state()
 
 
 class ChamberFilterSwitch(SnapmakerBaseEntity, SwitchEntity):
@@ -105,8 +115,8 @@ class ChamberFilterSwitch(SnapmakerBaseEntity, SwitchEntity):
     def __init__(self, coordinator: SnapmakerDataUpdateCoordinator, pin_key: str) -> None:
         super().__init__(coordinator)
         self._pin_key = pin_key
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_pin_{chamber_object_name(pin_key)}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}pin_{chamber_object_name(pin_key)}"
         self._attr_name = chamber_label(pin_key)
 
     @property
@@ -117,7 +127,9 @@ class ChamberFilterSwitch(SnapmakerBaseEntity, SwitchEntity):
 
     @property
     def available(self) -> bool:
-        return bool(self.coordinator.data and self.coordinator.data.is_ready)
+        return bool(
+            super().available and self.coordinator.data and self.coordinator.data.is_ready
+        )
 
     async def async_turn_on(self, **kwargs) -> None:
         await self._set(True)
@@ -128,9 +140,42 @@ class ChamberFilterSwitch(SnapmakerBaseEntity, SwitchEntity):
     async def _set(self, on: bool) -> None:
         client = self.coordinator.client
         if client is None:
-            _LOGGER.warning("Cannot switch chamber filter – client not available")
-            return
+            raise HomeAssistantError("Snapmaker U1 is not connected")
         try:
             await client.set_chamber_filter(self._pin_key, on)
         except Exception as exc:
-            _LOGGER.error("Error switching %s: %s", self._pin_key, exc)
+            raise HomeAssistantError(f"Could not switch {self._pin_key}: {exc}") from exc
+
+
+class TimelapseSwitch(SnapmakerBaseEntity, SwitchEntity):
+    """Moonraker timelapse plugin on/off (records frames during prints)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "timelapse"
+    _attr_icon = "mdi:timelapse"
+
+    def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
+        super().__init__(coordinator)
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}timelapse"
+
+    @property
+    def is_on(self) -> bool | None:
+        return self.coordinator.data.timelapse_enabled if self.coordinator.data else None
+
+    async def async_turn_on(self, **kwargs) -> None:
+        await self._set(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        await self._set(False)
+
+    async def _set(self, on: bool) -> None:
+        client = self.coordinator.client
+        if client is None:
+            raise HomeAssistantError("Snapmaker U1 is not connected")
+        try:
+            await client.set_timelapse_enabled(on)
+        except Exception as exc:
+            raise HomeAssistantError(
+                f"Could not switch timelapse {'on' if on else 'off'}: {exc}"
+            ) from exc

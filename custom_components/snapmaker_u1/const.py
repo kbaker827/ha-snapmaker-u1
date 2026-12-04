@@ -10,6 +10,17 @@ CONF_API_KEY = "api_key"
 CONF_REFRESH_INTERVAL = "refresh_interval"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_TEMPERATURE_UNIT = "temperature_unit"
+# Printer serial number: recognises a discovered printer at a new address
+CONF_SERIAL = "serial_number"
+# Config entries are printers unless entry_type says otherwise. A BIQU
+# PopStatus light bar is its own entry, linked to a printer entry.
+CONF_ENTRY_TYPE = "entry_type"
+ENTRY_TYPE_POPSTATUS = "popstatus"
+ENTRY_TYPE_POPKNOMI = "popknomi"
+ACCESSORY_ENTRY_TYPES = (ENTRY_TYPE_POPSTATUS, ENTRY_TYPE_POPKNOMI)
+CONF_PRINTER_ENTRY_ID = "printer_entry_id"
+# hass.data key: entry_id -> PopStatusClient / PopKnomiClient
+DATA_POPSTATUS = f"{DOMAIN}_popstatus"
 
 # Unit used for every printer temperature. 3D printing works in °C, so that is
 # the default even when Home Assistant itself is set to °F.
@@ -24,3 +35,32 @@ DEFAULT_SCAN_INTERVAL = 30  # seconds
 
 # How long (seconds) to wait for the first coordinator refresh
 COORDINATOR_TIMEOUT = 30
+
+
+def is_popstatus_entry(entry) -> bool:
+    """True for a PopStatus config entry (False for a printer)."""
+    return entry.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_POPSTATUS
+
+
+def is_popknomi_entry(entry) -> bool:
+    """True for a PopKnomi status display entry."""
+    return entry.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_POPKNOMI
+
+
+def is_accessory_entry(entry) -> bool:
+    """True for a BIQU accessory entry (PopStatus, PopKnomi), not a printer."""
+    return entry.data.get(CONF_ENTRY_TYPE) in ACCESSORY_ENTRY_TYPES
+
+
+def unique_id_prefix(entry) -> str:
+    """Prefix of every printer entity's unique ID: the config entry ID.
+
+    Entity IDs used to start with the printer's host, so a new IP address
+    (DHCP, or Reconfigure) orphaned every entity. The entry ID never changes.
+    """
+    return f"{entry.entry_id}_"
+
+
+def printer_device_identifier(entry) -> tuple[str, str]:
+    """Device registry identifier of a printer (stable across IP changes)."""
+    return (DOMAIN, entry.entry_id)

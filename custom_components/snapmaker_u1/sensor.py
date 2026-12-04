@@ -2,24 +2,41 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER, MODEL
+from .const import DOMAIN, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import (
     CHAMBER_SENSOR_TEMPLATE,
     EXTRUDER_SENSORS,
+    EXCLUDE_OBJECT_SENSOR,
+    HISTORY_SENSORS,
+    PART_FAN_RUN_TIME_SENSOR,
     PRINTER_SENSORS,
+    TIMELAPSE_SENSOR,
+    TOP_COVER_SENSORS,
     SnapmakerSensorEntityDescription,
+    chamber_device_sensors,
     chamber_label,
     chamber_object_name,
+    nozzle_maintenance_sensors,
+)
+from .definitions_firmware import (
+    ACTIVITY_SENSOR,
+    EXTRA_SENSORS,
+    HOST_SENSORS,
+    PRINT_ERROR_SENSOR,
+    spool_tag_attributes,
+    toolhead_sensors,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -35,8 +52,15 @@ async def async_setup_entry(
 
     entities: list[SensorEntity] = []
 
-    # Standard printer-level sensors
-    for description in PRINTER_SENSORS:
+    # Standard printer-level sensors and print history totals
+    for description in [
+        *PRINTER_SENSORS,
+        *HISTORY_SENSORS,
+        PRINT_ERROR_SENSOR,
+        ACTIVITY_SENSOR,
+        *HOST_SENSORS,
+        *EXTRA_SENSORS,
+    ]:
         if description.exists_fn(coordinator):
             entities.append(SnapmakerSensor(coordinator, description))
 
@@ -66,6 +90,15 @@ async def async_setup_entry(
                 SnapmakerExtruderSensor(coordinator, extruder_desc, extruder_key, label)
             )
 
+        # Usage counters for maintenance reminders
+        entities.extend(
+            SnapmakerSensor(coordinator, d) for d in nozzle_maintenance_sensors(i)
+        )
+        # Nozzle size, tool changes and feeder (Snapmaker firmware)
+        entities.extend(
+            SnapmakerSensor(coordinator, d) for d in toolhead_sensors(i, coordinator)
+        )
+
         # Loaded filament (type/colour from RFID or the touchscreen)
         if coordinator.client and coordinator.client.has_filament_config:
             entities.append(
@@ -80,6 +113,8 @@ async def async_setup_entry(
                     ),
                 )
             )
+
+    entities.append(SnapmakerSensor(coordinator, PART_FAN_RUN_TIME_SENSOR))
 
     # Chamber / extra temperature sensors (e.g. chamber thermistor, MCU temp)
     temp_keys = coordinator.client.temp_sensor_keys if coordinator.client else []
@@ -120,6 +155,22 @@ async def async_setup_entry(
             )
         )
 
+    # Chamber heater devices (Panda Breath drying, DragonBreath diagnostics)
+    for device_key in coordinator.client.chamber_device_keys if coordinator.client else []:
+        entities.extend(
+            SnapmakerSensor(coordinator, d) for d in chamber_device_sensors(device_key)
+        )
+
+    # Official Top Cover (air purifier)
+    if coordinator.client and coordinator.client.has_top_cover:
+        entities.extend(SnapmakerSensor(coordinator, d) for d in TOP_COVER_SENSORS)
+
+    # Klipper exclude_object and the Moonraker timelapse plugin
+    if coordinator.client and coordinator.client.has_exclude_object:
+        entities.append(SnapmakerSensor(coordinator, EXCLUDE_OBJECT_SENSOR))
+    if coordinator.client and coordinator.client.has_timelapse:
+        entities.append(SnapmakerSensor(coordinator, TIMELAPSE_SENSOR))
+
     async_add_entities(entities)
 
 
@@ -153,6 +204,8 @@ def _make_filament_attrs_fn(index: int):
             "vendor": slot.vendor,
             "loaded": slot.loaded,
             "official": slot.official,
+            # From the spool's RFID tag (Snapmaker spools)
+            **spool_tag_attributes(self.coordinator.data.spool_tags.get(index)),
         }
 
     return attrs_fn
@@ -236,17 +289,7 @@ class SnapmakerBaseEntity(CoordinatorEntity[SnapmakerDataUpdateCoordinator]):
 
     @property
     def device_info(self) -> DeviceInfo:
-        host = self.coordinator.entry.data["host"]
-        return DeviceInfo(
-            identifiers={(DOMAIN, host)},
-            name=self.coordinator.printer_name,
-            manufacturer=MANUFACTURER,
-            model=MODEL,
-            sw_version=self.coordinator.data.firmware_version
-            if self.coordinator.data
-            else None,
-            configuration_url=f"http://{host}",
-        )
+        return self.coordinator.device_info
 
 
 class SnapmakerSensor(SnapmakerBaseEntity, SensorEntity):
@@ -261,8 +304,52 @@ class SnapmakerSensor(SnapmakerBaseEntity, SensorEntity):
     ) -> None:
         super().__init__(coordinator)
         self.entity_description = description
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_{description.key}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}{description.key}"
+        self._last_write = 0.0
+        self._written_available: bool | None = None
+        self._pending_write = None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Write the state, at most every ``min_update_interval`` seconds."""
+        interval = self.entity_description.min_update_interval
+        if not interval:
+            super()._handle_coordinator_update()
+            return
+        available = self.available
+        if available != self._written_available:
+            # Became (un)available, e.g. a print started or ended: show it now.
+            self._cancel_pending_write()
+            self._write_now()
+            return
+        if self._pending_write is not None:
+            return  # the latest value is written when the timer fires
+        wait = self._last_write + interval - time.monotonic()
+        if wait <= 0:
+            self._write_now()
+        else:
+            self._pending_write = async_call_later(self.hass, wait, self._flush_write)
+
+    @callback
+    def _flush_write(self, _now) -> None:
+        self._pending_write = None
+        self._write_now()
+
+    @callback
+    def _write_now(self) -> None:
+        self._last_write = time.monotonic()
+        self._written_available = self.available
+        self.async_write_ha_state()
+
+    def _cancel_pending_write(self) -> None:
+        if self._pending_write is not None:
+            self._pending_write()
+            self._pending_write = None
+
+    async def async_will_remove_from_hass(self) -> None:
+        self._cancel_pending_write()
+        await super().async_will_remove_from_hass()
 
     @property
     def native_value(self):
@@ -275,6 +362,10 @@ class SnapmakerSensor(SnapmakerBaseEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
+        # The coordinator turns unavailable when the printer can't be reached;
+        # without this check the last readings kept showing as live.
+        if not super().available:
+            return False
         try:
             return self.entity_description.available_fn(self)
         except Exception:
@@ -301,8 +392,8 @@ class SnapmakerExtruderSensor(SnapmakerSensor):
         super().__init__(coordinator, description)
         self._extruder_key = extruder_key
         self._label = label
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_{extruder_key}_{description.key}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}{extruder_key}_{description.key}"
         # Override name to include T0/T1/… prefix
         self._attr_name = f"{label} {description.translation_key.replace('_', ' ').title()}"
 
@@ -318,6 +409,6 @@ class SnapmakerChamberSensor(SnapmakerSensor):
         label: str,
     ) -> None:
         super().__init__(coordinator, description)
-        host = coordinator.entry.data["host"]
-        self._attr_unique_id = f"{host}_chamber_{sensor_key.replace(' ', '_')}"
+        id_prefix = unique_id_prefix(coordinator.entry)
+        self._attr_unique_id = f"{id_prefix}chamber_{sensor_key.replace(' ', '_')}"
         self._attr_name = label
