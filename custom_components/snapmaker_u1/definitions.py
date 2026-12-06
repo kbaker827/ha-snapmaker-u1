@@ -166,7 +166,9 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         native_unit_of_measurement=UnitOfTime.SECONDS,
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:timer",
-        value_fn=lambda self: int(self.coordinator.data.print_stats.print_duration),
+        value_fn=lambda self: int(
+            self.coordinator.data.print_stats.print_duration
+        ),
         available_fn=lambda self: self.coordinator.data.is_printing
         or self.coordinator.data.is_paused,
         min_update_interval=10,
@@ -178,7 +180,9 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         native_unit_of_measurement=UnitOfTime.SECONDS,
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:timer-outline",
-        value_fn=lambda self: int(self.coordinator.data.print_stats.total_duration),
+        value_fn=lambda self: int(
+            self.coordinator.data.print_stats.total_duration
+        ),
         available_fn=lambda self: self.coordinator.data.is_printing
         or self.coordinator.data.is_paused,
         min_update_interval=10,
@@ -209,7 +213,9 @@ PRINTER_SENSORS: list[SnapmakerSensorEntityDescription] = [
         native_unit_of_measurement=UnitOfLength.MILLIMETERS,
         state_class=SensorStateClass.MEASUREMENT,
         icon="mdi:tape-measure",
-        value_fn=lambda self: round(self.coordinator.data.print_stats.filament_used, 1),
+        value_fn=lambda self: round(
+            self.coordinator.data.print_stats.filament_used, 1
+        ),
         available_fn=lambda self: self.coordinator.data.is_printing
         or self.coordinator.data.is_paused,
     ),
@@ -610,7 +616,7 @@ TIMELAPSE_SENSOR = SnapmakerSensorEntityDescription(
     icon="mdi:filmstrip",
     value_fn=lambda self: self.coordinator.data.last_timelapse,
     extra_attributes_fn=lambda self: (
-        {"url": self.coordinator.client.timelapse_url( self.coordinator.data.last_timelapse)}
+        {"url": self.coordinator.client.timelapse_url(self.coordinator.data.last_timelapse)}
         if self.coordinator.data.last_timelapse
         else {}
     ),
@@ -689,7 +695,7 @@ def _chamber_device(self, key: str):
     return self.coordinator.data.chamber_devices.get(key)
 
 
-def chamber_device_binary_sensors(key: str,) -> list[SnapmakerBinarySensorEntityDescription]:
+def chamber_device_binary_sensors(key: str) -> list[SnapmakerBinarySensorEntityDescription]:
     """Binary sensors for a "panda_breath" or "dragonbreath" Klipper module."""
     label = chamber_label(key)
     descriptions = [
