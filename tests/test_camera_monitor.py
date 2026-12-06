@@ -71,6 +71,7 @@ class FakePrinter:
 @pytest.fixture(autouse=True)
 def fast_poll(monkeypatch):
     monkeypatch.setattr(camera_module, "MONITOR_POLL_INTERVAL", 0.01)
+    monkeypatch.setattr(camera_module, "MONITOR_RETRY_DELAY", 0.005)
     monkeypatch.setattr(camera_module, "MONITOR_WAIT", 0.3)
 
 
@@ -146,6 +147,104 @@ async def test_failed_keepalive_still_returns_the_frame():
     frames = await _run(printer, AsyncMock(side_effect=ConnectionError("no ws")))
 
     assert frames == [frame(1)]
+
+
+async def test_midwrite_content_length_error_is_retried():
+    """Overwriting monitor.jpg mid-GET triggers ContentLengthError; retry gets the new frame."""
+    calls = 0
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            resp = web.StreamResponse(
+                status=200,
+                headers={
+                    "Content-Type": "image/jpeg",
+                    "Content-Length": "100",
+                    "Last-Modified": formatdate(usegmt=True),
+                },
+            )
+            await resp.prepare(request)
+            await resp.write(b"\xff\xd8short")
+            resp.force_close()
+            return resp
+        return web.Response(
+            body=frame(2),
+            headers={"Last-Modified": formatdate(usegmt=True)},
+            content_type="image/jpeg",
+        )
+
+    app = web.Application()
+    app.router.add_get(CAMERA_MONITOR_PATH, handler)
+    server = TestServer(app, host="127.0.0.1")
+    await server.start_server()
+    start_monitor = AsyncMock()
+    entity = _entity(start_monitor)
+    url = f"http://127.0.0.1:{server.port}{CAMERA_MONITOR_PATH}"
+    try:
+        async with aiohttp.ClientSession() as session:
+            assert await entity._fetch_monitor_frame(session, url) == frame(2)
+    finally:
+        await server.close()
+
+    assert calls == 2
+    start_monitor.assert_awaited_once()
+
+
+async def test_midwrite_truncated_jpeg_is_retried():
+    bodies = [b"\xff\xd8truncated", frame(2)]
+
+    async def handler(request: web.Request) -> web.Response:
+        return web.Response(
+            body=bodies.pop(0),
+            headers={"Last-Modified": formatdate(usegmt=True)},
+            content_type="image/jpeg",
+        )
+
+    app = web.Application()
+    app.router.add_get(CAMERA_MONITOR_PATH, handler)
+    server = TestServer(app, host="127.0.0.1")
+    await server.start_server()
+    entity = _entity(AsyncMock())
+    url = f"http://127.0.0.1:{server.port}{CAMERA_MONITOR_PATH}"
+    try:
+        async with aiohttp.ClientSession() as session:
+            assert await entity._fetch_monitor_frame(session, url) == frame(2)
+    finally:
+        await server.close()
+
+
+async def test_transient_error_keeps_stream_alive_with_last_frame():
+    fail = False
+
+    async def handler(request: web.Request) -> web.Response:
+        if fail:
+            return web.Response(status=500)
+        return web.Response(
+            body=frame(1),
+            headers={"Last-Modified": formatdate(usegmt=True)},
+            content_type="image/jpeg",
+        )
+
+    app = web.Application()
+    app.router.add_get(CAMERA_MONITOR_PATH, handler)
+    server = TestServer(app, host="127.0.0.1")
+    await server.start_server()
+    entity = _entity(AsyncMock())
+    url = f"http://127.0.0.1:{server.port}{CAMERA_MONITOR_PATH}"
+    try:
+        async with aiohttp.ClientSession() as session:
+            assert await entity._fetch_monitor_frame(session, url) == frame(1)
+            fail = True
+            # Within MONITOR_WAIT, keep the stream alive with the cached frame
+            assert await entity._fetch_monitor_frame(session, url) == frame(1)
+            # Once the cached frame ages past MONITOR_WAIT, surface the error
+            entity._last_monitor_at -= camera_module.MONITOR_WAIT + 1
+            with pytest.raises(_CameraFetchError, match="did not write"):
+                await entity._fetch_monitor_frame(session, url)
+    finally:
+        await server.close()
 
 
 def test_frame_age_without_headers_is_not_fresh():

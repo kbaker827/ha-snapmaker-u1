@@ -56,6 +56,9 @@ MONITOR_FRESH = 2
 MONITOR_KEEPALIVE = 60.0
 # Live view: look for a new frame this often, so all ~5 a second get through
 MONITOR_STREAM_INTERVAL = 0.1
+# Retries when monitor.jpg is caught mid-write (ContentLengthError / partial JPEG)
+MONITOR_READ_RETRIES = 3
+MONITOR_RETRY_DELAY = 0.05
 # After every source failed, don't try again for this long (seconds): the
 # card asks for a frame every 2 s, and each attempt walks all the sources.
 FAILURE_BACKOFF = 30.0
@@ -67,6 +70,10 @@ class _CameraFetchError(Exception):
 
 def _looks_like_image(content_type: str, body: bytes) -> bool:
     return content_type.startswith("image/") or body.startswith(JPEG_SOI)
+
+
+def _is_complete_jpeg(body: bytes) -> bool:
+    return len(body) >= 4 and body.startswith(JPEG_SOI) and body.endswith(JPEG_EOI)
 
 
 def _frame_age(headers) -> float:
@@ -112,6 +119,8 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
 
     _attr_has_entity_name = True
     _attr_frame_interval = CAMERA_FRAME_INTERVAL
+    _last_monitor_frame: bytes | None = None
+    _last_monitor_at: float = -math.inf
 
     def __init__(
         self,
@@ -146,6 +155,8 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         # sources failed
         self._image_lock = asyncio.Lock()
         self._retry_after = 0.0
+        self._last_monitor_frame = None
+        self._last_monitor_at = -math.inf
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -277,23 +288,34 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
     ) -> tuple[bytes | None, bool]:
         """monitor.jpg and whether the camera is writing it right now.
 
-        (None, False) if there is no monitor.jpg yet.
+        (None, False) if there is no monitor.jpg yet or it was caught mid-write.
         """
-        async with session.get(
-            url,
-            headers=self._headers_for(url),
-            timeout=aiohttp.ClientTimeout(
-                connect=CAMERA_CONNECT_TIMEOUT, total=CAMERA_READ_TIMEOUT
-            ),
-        ) as resp:
-            if resp.status != 200:
-                return None, False
-            body = await resp.read()
-            if not _looks_like_image(resp.content_type, body):
-                raise _CameraFetchError(
-                    f"not an image (content-type {resp.content_type!r})"
-                )
-            return body, _frame_age(resp.headers) <= MONITOR_FRESH
+        for attempt in range(MONITOR_READ_RETRIES):
+            try:
+                async with session.get(
+                    url,
+                    headers=self._headers_for(url),
+                    timeout=aiohttp.ClientTimeout(
+                        connect=CAMERA_CONNECT_TIMEOUT, total=CAMERA_READ_TIMEOUT
+                    ),
+                ) as resp:
+                    if resp.status != 200:
+                        return None, False
+                    body = await resp.read()
+                    content_type = resp.content_type
+                    headers = resp.headers
+            except aiohttp.ClientPayloadError:
+                body = None
+            else:
+                if not _looks_like_image(content_type, body):
+                    raise _CameraFetchError(
+                        f"not an image (content-type {content_type!r})"
+                    )
+                if _is_complete_jpeg(body):
+                    return body, _frame_age(headers) <= MONITOR_FRESH
+            if attempt + 1 < MONITOR_READ_RETRIES:
+                await asyncio.sleep(MONITOR_RETRY_DELAY)
+        return None, False
 
     async def _wake_monitor(self) -> None:
         try:
@@ -314,6 +336,27 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         MONITOR_KEEPALIVE seconds. Otherwise wake it and return the first frame
         written after that, so a stale one is never shown.
         """
+        started_at = time.monotonic()
+        try:
+            frame = await self._read_fresh_monitor_frame(session, url)
+        except (_CameraFetchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            if (
+                self._last_monitor_frame is not None
+                and started_at - self._last_monitor_at <= MONITOR_WAIT
+            ):
+                _LOGGER.debug(
+                    "Transient monitor.jpg error (%s); keeping stream alive with last frame",
+                    exc,
+                )
+                return self._last_monitor_frame
+            raise
+        self._last_monitor_frame = frame
+        self._last_monitor_at = time.monotonic()
+        return frame
+
+    async def _read_fresh_monitor_frame(
+        self, session: aiohttp.ClientSession, url: str
+    ) -> bytes:
         before, fresh = await self._get_monitor(session, url)
         if fresh:
             if time.monotonic() - self._monitor_woken >= MONITOR_KEEPALIVE:
