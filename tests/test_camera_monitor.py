@@ -6,6 +6,7 @@ few minutes. While it does, the camera entity serves the current frame at once
 and only wakes it now and then; otherwise it wakes it and waits for a frame
 newer than its request.
 """
+import asyncio
 from email.utils import formatdate
 import math
 from unittest.mock import AsyncMock, MagicMock
@@ -42,6 +43,9 @@ class FakePrinter:
         self.writes_frames = writes_frames
         self.awake = awake
         self.version = 0
+        # Reads that catch the file half written: "short" (cut off before
+        # Content-Length) or "no_eoi" (no JPEG end marker), one per request
+        self.torn: list[str] = []
 
     def wake(self) -> None:
         if self.writes_frames:
@@ -57,6 +61,8 @@ class FakePrinter:
                 modified = formatdate(usegmt=True)
             else:
                 modified = OLD
+            if self.torn:
+                return await self._torn(request, self.torn.pop(0), modified)
             return web.Response(
                 body=frame(self.version),
                 headers={"Last-Modified": modified},
@@ -66,6 +72,20 @@ class FakePrinter:
         app = web.Application()
         app.router.add_get(CAMERA_MONITOR_PATH, handler)
         return app
+
+    async def _torn(self, request: web.Request, how: str, modified: str):
+        body = frame(self.version)[:-4]  # a frame without its last bytes
+        if how == "no_eoi":
+            return web.Response(
+                body=body, headers={"Last-Modified": modified}, content_type="image/jpeg"
+            )
+        resp = web.StreamResponse(headers={"Last-Modified": modified})
+        resp.content_type = "image/jpeg"
+        resp.content_length = len(body) + 89
+        await resp.prepare(request)
+        await resp.write(body)
+        request.transport.close()
+        return resp
 
 
 @pytest.fixture(autouse=True)
@@ -160,17 +180,22 @@ def test_frame_age_without_headers_is_not_fresh():
         (("snapshot", "http://192.0.2.10/webcam/snapshot.jpg"), 2.0),
     ],
 )
-async def test_live_view_from_stills_runs_as_fast_as_monitor_jpg(source, interval):
+async def test_live_view_from_stills_runs_as_fast_as_monitor_jpg(
+    source, interval, monkeypatch
+):
+    still_stream = AsyncMock(return_value="stream")
+    monkeypatch.setattr(camera_module, "async_get_still_stream", still_stream)
     entity = SnapmakerCamera.__new__(SnapmakerCamera)
+    entity.content_type = "image/jpeg"
     entity._working_source = source
-    entity.handle_async_still_stream = AsyncMock(return_value="stream")
 
     assert await entity._stills_stream(MagicMock()) == "stream"
-    assert entity.handle_async_still_stream.await_args.args[1] == interval
+    assert still_stream.await_args.args[3] == interval
 
 
-async def test_live_view_finds_the_source_first():
+async def test_live_view_finds_the_source_first(monkeypatch):
     entity = SnapmakerCamera.__new__(SnapmakerCamera)
+    entity.content_type = "image/jpeg"
     entity._working_source = None
     source = ("monitor", "http://192.0.2.10/server/files/camera/monitor.jpg")
 
@@ -179,12 +204,78 @@ async def test_live_view_finds_the_source_first():
         return frame(1)
 
     entity.async_camera_image = AsyncMock(side_effect=first_image)
-    entity.handle_async_still_stream = AsyncMock(return_value="stream")
+    still_stream = AsyncMock(return_value="stream")
+    monkeypatch.setattr(camera_module, "async_get_still_stream", still_stream)
 
     await entity._stills_stream(MagicMock())
 
     entity.async_camera_image.assert_awaited_once()
-    assert entity.handle_async_still_stream.await_args.args[1] == MONITOR_STREAM_INTERVAL
+    assert still_stream.await_args.args[3] == MONITOR_STREAM_INTERVAL
+
+
+# Issue #66: the printer rewrites monitor.jpg in place, so a read can catch it
+# half written. That must not count as the camera failing.
+
+
+@pytest.mark.parametrize("how", ["short", "no_eoi"])
+async def test_half_written_frame_is_read_again(how):
+    printer = FakePrinter(awake=True)
+    printer.torn = [how, how]
+
+    frames = await _run(printer, AsyncMock(side_effect=printer.wake))
+
+    assert frames == [frame(3)]
+
+
+async def test_frame_cut_short_every_time_is_an_error():
+    printer = FakePrinter(awake=True)
+    printer.torn = ["short"] * 10
+
+    with pytest.raises(_CameraFetchError):
+        await _run(printer, AsyncMock(side_effect=printer.wake))
+
+
+async def test_jpeg_without_end_marker_every_time_is_still_served():
+    """Don't lose a camera whose JPEGs just end differently."""
+    printer = FakePrinter(awake=True)
+    printer.torn = ["no_eoi"] * 10
+
+    frames = await _run(printer, AsyncMock(side_effect=printer.wake))
+
+    assert frames == [frame(4)[:-4]]
+
+
+def _stream_entity(monkeypatch, image, available=True) -> SnapmakerCamera:
+    monkeypatch.setattr(SnapmakerCamera, "available", property(lambda self: available))
+    entity = SnapmakerCamera.__new__(SnapmakerCamera)
+    entity._client = MagicMock()
+    entity._last_image = frame(1)
+    entity.async_camera_image = AsyncMock(return_value=image)
+    return entity
+
+
+async def test_live_view_repeats_last_frame_when_one_fails(monkeypatch):
+    """HA ends a stills live view at the first missing frame (a frozen picture)."""
+    assert await _stream_entity(monkeypatch, None)._stream_image() == frame(1)
+    assert await _stream_entity(monkeypatch, frame(2))._stream_image() == frame(2)
+
+
+async def test_live_view_ends_when_printer_goes_offline(monkeypatch):
+    entity = _stream_entity(monkeypatch, None, available=False)
+    assert await entity._stream_image() is None
+
+
+async def test_camera_image_remembers_last_frame():
+    entity = SnapmakerCamera.__new__(SnapmakerCamera)
+    entity._client = MagicMock()
+    entity._image_lock = asyncio.Lock()
+    entity._retry_after = 0.0
+    entity._last_image = None
+    entity._camera_image = AsyncMock(return_value=frame(5))
+    entity.coordinator = MagicMock(last_update_success=True)
+
+    assert await entity.async_camera_image() == frame(5)
+    assert entity._last_image == frame(5)
 
 
 def test_monitor_is_last_fallback_for_internal_camera():
