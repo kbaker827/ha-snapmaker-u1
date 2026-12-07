@@ -11,7 +11,11 @@ from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
-from homeassistant.components.camera import Camera, CameraEntityFeature
+from homeassistant.components.camera import (
+    Camera,
+    CameraEntityFeature,
+    async_get_still_stream,
+)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import (
@@ -56,6 +60,10 @@ MONITOR_FRESH = 2
 MONITOR_KEEPALIVE = 60.0
 # Live view: look for a new frame this often, so all ~5 a second get through
 MONITOR_STREAM_INTERVAL = 0.1
+# The printer rewrites monitor.jpg in place, so a read can catch it half
+# written (cut short, or ending before the JPEG end marker). Read it again
+# this many times, MONITOR_POLL_INTERVAL apart, before giving up (issue #66).
+MONITOR_PARTIAL_RETRIES = 3
 # After every source failed, don't try again for this long (seconds): the
 # card asks for a frame every 2 s, and each attempt walks all the sources.
 FAILURE_BACKOFF = 30.0
@@ -63,6 +71,15 @@ FAILURE_BACKOFF = 30.0
 
 class _CameraFetchError(Exception):
     """Raised when a webcam URL does not return a usable image."""
+
+
+class _PartialFrameError(_CameraFetchError):
+    """monitor.jpg was read while the printer was still writing it."""
+
+
+def _is_complete_jpeg(body: bytes) -> bool:
+    """Whether a JPEG ends with its end-of-image marker (padding allowed)."""
+    return body.rstrip(b"\x00\r\n").endswith(JPEG_EOI)
 
 
 def _looks_like_image(content_type: str, body: bytes) -> bool:
@@ -146,6 +163,8 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         # sources failed
         self._image_lock = asyncio.Lock()
         self._retry_after = 0.0
+        # Last image returned, kept so a live view outlasts a failed frame
+        self._last_image: bytes | None = None
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -277,8 +296,26 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
     ) -> tuple[bytes | None, bool]:
         """monitor.jpg and whether the camera is writing it right now.
 
-        (None, False) if there is no monitor.jpg yet.
+        (None, False) if there is no monitor.jpg yet. A frame caught half
+        written is read again, see MONITOR_PARTIAL_RETRIES.
         """
+        for attempt in range(MONITOR_PARTIAL_RETRIES + 1):
+            if attempt:
+                await asyncio.sleep(MONITOR_POLL_INTERVAL)
+            try:
+                return await self._read_monitor(session, url)
+            except _PartialFrameError as exc:
+                partial = exc
+                _LOGGER.debug("Half-written monitor.jpg, reading it again: %s", exc)
+        if partial.args[1:]:
+            # Every read lacked the end marker but was otherwise whole: this
+            # camera's JPEGs may just end differently, so use the last one
+            return partial.args[1]
+        raise partial
+
+    async def _read_monitor(
+        self, session: aiohttp.ClientSession, url: str
+    ) -> tuple[bytes | None, bool]:
         async with session.get(
             url,
             headers=self._headers_for(url),
@@ -288,12 +325,19 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
         ) as resp:
             if resp.status != 200:
                 return None, False
-            body = await resp.read()
+            try:
+                body = await resp.read()
+            except aiohttp.ClientPayloadError as exc:
+                # Shorter than Content-Length: the file shrank mid-read
+                raise _PartialFrameError(str(exc)) from exc
             if not _looks_like_image(resp.content_type, body):
                 raise _CameraFetchError(
                     f"not an image (content-type {resp.content_type!r})"
                 )
-            return body, _frame_age(resp.headers) <= MONITOR_FRESH
+            result = (body, _frame_age(resp.headers) <= MONITOR_FRESH)
+            if not _is_complete_jpeg(body):
+                raise _PartialFrameError("no JPEG end marker", result)
+            return result
 
     async def _wake_monitor(self) -> None:
         try:
@@ -345,7 +389,25 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
             image = await self._camera_image()
         if image is None:
             self._retry_after = time.monotonic() + FAILURE_BACKOFF
+        else:
+            self._last_image = image
         return image
+
+    async def _stream_image(self) -> bytes | None:
+        """A frame for the live view built from stills.
+
+        Home Assistant ends that view at the first frame it can't get, which
+        leaves the browser showing a frozen picture until the page is
+        reloaded (issue #66). So while the printer is online, repeat the last
+        frame instead; the view picks up new frames as soon as the camera
+        returns them again.
+        """
+        image = await self.async_camera_image()
+        if image is not None:
+            return image
+        if not self.available or self._client is None:
+            return None
+        return self._last_image
 
     async def _camera_image(self) -> bytes | None:
         """Try each source in turn; the first image wins."""
@@ -437,6 +499,9 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
             await self.async_camera_image()  # find out which source works
         source = self._working_source
         monitor = source is not None and source[0] == "monitor"
-        return await self.handle_async_still_stream(
-            request, MONITOR_STREAM_INTERVAL if monitor else self.frame_interval
+        return await async_get_still_stream(
+            request,
+            self._stream_image,
+            self.content_type,
+            MONITOR_STREAM_INTERVAL if monitor else self.frame_interval,
         )
