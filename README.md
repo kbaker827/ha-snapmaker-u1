@@ -178,6 +178,18 @@ with `snapmaker_u1.start_print`.
 - The URLs in use are shown as `snapshot_url` / `stream_url` attributes on
   the camera entity.
 
+On a Home Assistant **Picture Entity** card, `camera_view` defaults to `auto`,
+which only refreshes a snapshot once every 10 seconds. Set `camera_view: live`
+(or use the bundled [Snapmaker U1 card](#dashboard-card), which streams live by
+default) to get the live ~5 fps feed on stock firmware or the proxied MJPEG /
+RTSP stream on Extended Firmware:
+
+```yaml
+type: picture-entity
+entity: camera.<printer>_webcam
+camera_view: live
+```
+
 > **Note:** The camera is served by the **printer**, not by Home Assistant.
 > Test camera URLs against the printer's IP, e.g.
 > `http://<printer-ip>/webcam/snapshot.jpg`, not your Home Assistant address.
