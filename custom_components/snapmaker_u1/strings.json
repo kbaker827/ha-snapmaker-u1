@@ -96,11 +96,13 @@
         "title": "Snapmaker U1 Options",
         "data": {
           "scan_interval": "Fallback poll interval (seconds)",
-          "temperature_unit": "Temperature unit"
+          "temperature_unit": "Temperature unit",
+          "refresh_interval": "Refresh Interval (seconds)"
         },
         "data_description": {
           "scan_interval": "How often to poll the printer via HTTP when the WebSocket is disconnected (10–300 seconds).",
-          "temperature_unit": "Unit for all printer temperatures. 3D printing normally uses °C, even if the rest of Home Assistant uses °F."
+          "temperature_unit": "Unit for all printer temperatures. 3D printing normally uses °C, even if the rest of Home Assistant uses °F.",
+          "refresh_interval": "How often to refresh (delay) the printer status via WebSocket (0 instant updates, in seconds). Allows ratelimiting of updates."
         }
       }
     }
@@ -135,6 +137,8 @@
       "time_remaining": { "name": "Time Remaining" },
       "print_eta": { "name": "Print ETA" },
       "filament_used": { "name": "Filament Used" },
+      "filament_total": { "name": "Total Filament" },
+      "estimated_time": { "name": "Estimated Print Time" },
       "filename": { "name": "Filename" },
       "bed_temperature": { "name": "Bed Temperature" },
       "bed_target": { "name": "Bed Target Temperature" },

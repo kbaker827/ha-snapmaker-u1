@@ -1,4 +1,5 @@
 """Async Moonraker API client for the Snapmaker U1."""
+
 from __future__ import annotations
 
 import asyncio
@@ -227,16 +228,19 @@ class SnapmakerClient:
         port: int = 80,
         api_key: Optional[str] = None,
         session: Optional[aiohttp.ClientSession] = None,
+        refresh_interval: int = 0,
     ) -> None:
         self.host = host
         self.port = port
         self.api_key = api_key
+        self.refresh_interval = refresh_interval
 
         self._session = session
         self._own_session = session is None
 
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
         self._ws_task: Optional[asyncio.Task] = None
+        self._metadata_tasks: set[asyncio.Task[None]] = set()
         self._request_id = 0
         self._pending_requests: dict[int, asyncio.Future] = {}
         # WebSocket error messages already logged as warnings
@@ -296,6 +300,9 @@ class SnapmakerClient:
         self._reconnect_delay = 5
         self._max_reconnect_delay = 60
         self._should_reconnect = True
+
+        # Timestamp of the last refresh update (monotonic time)
+        self._last_refresh: float = 0
 
     # ------------------------------------------------------------------
     # Properties
@@ -500,7 +507,13 @@ class SnapmakerClient:
                 await self._ws_task
             except asyncio.CancelledError:
                 pass
-        await self._close_own_session()
+        for task in self._metadata_tasks:
+            task.cancel()
+        if self._metadata_tasks:
+            await asyncio.gather(*self._metadata_tasks, return_exceptions=True)
+            self._metadata_tasks.clear()
+        if self._own_session and self._session and not self._session.closed:
+            await self._session.close()
 
     # ------------------------------------------------------------------
     # Dynamic object discovery
@@ -1237,6 +1250,7 @@ class SnapmakerClient:
     async def _process_status(self, status: dict[str, Any]) -> None:
         """Parse a Moonraker status dict and update the data model."""
         changed = False
+        instant_change = False
 
         if "webhooks" in status:
             wh = status["webhooks"]
@@ -1244,14 +1258,24 @@ class SnapmakerClient:
                 self._data.klipper_state = wh["state"]
             if "state_message" in wh:
                 self._data.klipper_message = wh["state_message"]
-            changed = True
+            instant_change = True
 
         if "print_stats" in status:
             ps = status["print_stats"]
             if "state" in ps:
                 self._data.print_stats.state = ps["state"]
             if "filename" in ps:
-                self._data.print_stats.filename = ps.get("filename") or ""
+                filename = ps.get("filename") or ""
+                self._data.print_stats.filename = filename
+                self._data.print_stats.filament_total = None
+                self._data.print_stats.estimated_time = None
+                if filename:
+                    # Even if the file name is the same, still refresh the metadata as
+                    # it may have been updated externally
+                    task = asyncio.create_task(self._fetch_file_metadata(filename))
+                    self._metadata_tasks.add(task)
+                    task.add_done_callback(self._metadata_tasks.discard)
+
             if "total_duration" in ps:
                 self._data.print_stats.total_duration = ps["total_duration"]
             if "print_duration" in ps:
@@ -1361,7 +1385,7 @@ class SnapmakerClient:
                 self._data.work_light_on = any(
                     (value or 0) > 0 for channel in color_data for value in channel
                 )
-                changed = True
+                instant_change = True
 
         # Dynamic filament switch sensors
         for key in self._filament_sensor_keys:
@@ -1374,7 +1398,7 @@ class SnapmakerClient:
                     sensor.enabled = fs["enabled"]
                 if "filament_detected" in fs:
                     sensor.filament_detected = fs["filament_detected"]
-                changed = True
+                instant_change = True
 
         # Dynamic temperature sensors (chamber, MCU, etc.)
         for key in self._temp_sensor_keys:
@@ -1434,6 +1458,14 @@ class SnapmakerClient:
             changed = True
 
         if changed:
+            if self.refresh_interval <= 0:
+                instant_change = True
+            else:
+                # Only update if the refresh interval has elapsed since the last update
+                if (time.monotonic() - self._last_refresh) >= self.refresh_interval:
+                    instant_change = True
+        if instant_change:
+            self._last_refresh = time.monotonic()
             await self._notify_callbacks()
 
     def _process_snapmaker_objects(self, status: dict[str, Any]) -> bool:
@@ -1599,6 +1631,33 @@ class SnapmakerClient:
             raise
         except Exception as exc:
             _LOGGER.debug("Could not fetch printer info: %s", exc)
+
+    async def _fetch_file_metadata(self, filename: str) -> None:
+        """Fetch a file's metadata without blocking status processing."""
+        try:
+            _LOGGER.debug("Fetching metadata for file: %s", filename)
+            data = await self._get(
+                ENDPOINT_FILES_METADATA, params={"filename": filename}
+            )
+            if filename != self._data.print_stats.filename:
+                return
+            result = data.get("result", {})
+
+            filament_total = result.get("filament_total")
+            if filament_total is not None:
+                self._data.print_stats.filament_total = float(filament_total)
+
+            estimated_time = result.get("estimated_time")
+            if estimated_time is not None:
+                self._data.print_stats.estimated_time = float(estimated_time)
+
+            await self._notify_callbacks()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _LOGGER.debug(
+                "Could not fetch metadata for G-code file %s: %s", filename, exc
+            )
 
     async def _fetch_printer_state(self) -> None:
         """Fetch current printer state via HTTP (used for init and fallback)."""

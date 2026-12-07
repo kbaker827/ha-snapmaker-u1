@@ -1,4 +1,5 @@
 """Config flow for the Snapmaker U1 integration."""
+
 from __future__ import annotations
 
 import ipaddress
@@ -24,10 +25,12 @@ from .const import (
     CONF_HOST,
     CONF_PORT,
     CONF_PRINTER_ENTRY_ID,
+    CONF_REFRESH_INTERVAL,
     CONF_SCAN_INTERVAL,
     CONF_SERIAL,
     CONF_TEMPERATURE_UNIT,
     DEFAULT_PORT,
+    DEFAULT_REFRESH_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_TEMPERATURE_UNIT,
     DOMAIN,
@@ -509,12 +512,20 @@ class SnapmakerOptionsFlow(config_entries.OptionsFlow):
         current_interval = self._entry.options.get(
             CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
         )
+        current_refresh_interval = self._entry.options.get(
+            CONF_REFRESH_INTERVAL,
+            self._entry.data.get(CONF_REFRESH_INTERVAL, DEFAULT_REFRESH_INTERVAL),
+        )
         schema = vol.Schema(
             {
                 vol.Optional(
                     CONF_SCAN_INTERVAL,
                     default=current_interval,
                 ): vol.All(vol.Coerce(int), vol.Range(min=10, max=300)),
+                vol.Optional(
+                    CONF_REFRESH_INTERVAL,
+                    default=current_refresh_interval,
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=300)),
                 vol.Optional(
                     CONF_TEMPERATURE_UNIT,
                     default=self._entry.options.get(

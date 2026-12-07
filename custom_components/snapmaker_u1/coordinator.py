@@ -1,4 +1,5 @@
 """Data coordinator for the Snapmaker U1 integration."""
+
 from __future__ import annotations
 
 import logging
@@ -17,8 +18,10 @@ from .const import (
     CONF_API_KEY,
     CONF_HOST,
     CONF_PORT,
+    CONF_REFRESH_INTERVAL,
     CONF_SCAN_INTERVAL,
     DEFAULT_PORT,
+    DEFAULT_REFRESH_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MANUFACTURER,
@@ -73,8 +76,17 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         port = self.entry.data.get(CONF_PORT, DEFAULT_PORT)
         api_key = self.entry.data.get(CONF_API_KEY) or None
         await self.maintenance.async_load()
+        refresh_interval = self.entry.options.get(
+            CONF_REFRESH_INTERVAL,
+            self.entry.data.get(CONF_REFRESH_INTERVAL, DEFAULT_REFRESH_INTERVAL),
+        )
 
-        self._client = SnapmakerClient(host=host, port=port, api_key=api_key)
+        self._client = SnapmakerClient(
+            host=host,
+            port=port,
+            api_key=api_key,
+            refresh_interval=refresh_interval,
+        )
 
         # Register push-update callback
         self._client.register_callback(self._async_push_update)
