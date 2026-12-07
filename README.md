@@ -63,9 +63,11 @@ No Snapmaker account or cloud connection is required. The integration does
 | Current Layer / Total Layers | Layer counter for the current print |
 | Print Duration | Active printing time (excludes pauses; updated every 10 s) |
 | Total Duration | Time since the print started (includes pauses; updated every 10 s) |
-| Time Remaining | Estimated time left (updated every 10 s) |
-| Print ETA | Estimated finish time, to the minute (timestamp) |
+| Time Remaining | Estimated time left (updated every 10 s). Uses the slicer's estimate and filament used so far when the file has them, otherwise elapsed time and progress |
+| Print ETA | Estimated finish time (timestamp). Moves only when the estimate shifts by more than 5 min (over 1 h left), 1 min (over 10 min left) or 30 s |
 | Filament Used | Millimetres of filament consumed |
+| Total Filament | Millimetres of filament the slicer expects the print to use (from the file) |
+| Estimated Print Time | Print time the slicer estimated for the file |
 | Filename | Name of the file being printed |
 | Bed Temperature / Bed Target | Heated-bed current and target temperature |
 | T0–T3 Nozzle Temperature / Target | Per-nozzle current and target temperature (auto-detects up to 4) |
@@ -896,6 +898,12 @@ printer or accessory.
   creates a new set of entities again.
 - **Polling interval**: **Configure** on a printer entry sets how often state is
   refreshed while the WebSocket is unavailable.
+- **Refresh interval**: **Configure → Refresh Interval** limits how often live
+  WebSocket updates reach Home Assistant, to cut history and log growth from
+  fast-changing values. `0` (the default) passes every update through.
+  Klipper connection state, filament sensors and the light always update at
+  once; other
+  updates that arrive inside the interval are dropped, not delayed.
 - **Temperature unit**: **Configure → Temperature unit** picks the unit for
   every printer temperature (sensors, setpoints, the dashboard card and its
   presets). It defaults to **°C**, the usual unit for 3D printing, even if
