@@ -902,8 +902,8 @@ printer or accessory.
   WebSocket updates reach Home Assistant, to cut history and log growth from
   fast-changing values. `0` (the default) passes every update through.
   Klipper connection state, filament sensors and the light always update at
-  once; other
-  updates that arrive inside the interval are dropped, not delayed.
+  once; other updates that arrive inside the interval are dropped, not
+  delayed.
 - **Temperature unit**: **Configure → Temperature unit** picks the unit for
   every printer temperature (sensors, setpoints, the dashboard card and its
   presets). It defaults to **°C**, the usual unit for 3D printing, even if
