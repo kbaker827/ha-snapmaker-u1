@@ -68,6 +68,9 @@ No Snapmaker account or cloud connection is required. The integration does
 | Filament Used | Millimetres of filament consumed |
 | Total Filament | Millimetres of filament the slicer expects the print to use (from the file) |
 | Estimated Print Time | Print time the slicer estimated for the file |
+| Filament Weight | Grams of filament the slicer expects the print to use (from the file) |
+| Filament Remaining | Millimetres of filament still to go in the current print (Total Filament minus Filament Used) |
+| Print Start Time | When the current print started (timestamp) |
 | Filename | Name of the file being printed |
 | Bed Temperature / Bed Target | Heated-bed current and target temperature |
 | T0–T3 Nozzle Temperature / Target | Per-nozzle current and target temperature (auto-detects up to 4) |
@@ -898,12 +901,12 @@ printer or accessory.
   creates a new set of entities again.
 - **Polling interval**: **Configure** on a printer entry sets how often state is
   refreshed while the WebSocket is unavailable.
-- **Refresh interval**: **Configure → Refresh Interval** limits how often live
+- **Refresh interval**: **Configure → Refresh interval** limits how often live
   WebSocket updates reach Home Assistant, to cut history and log growth from
   fast-changing values. `0` (the default) passes every update through.
-  Klipper connection state, filament sensors and the light always update at
-  once; other updates that arrive inside the interval are dropped, not
-  delayed.
+  Klipper connection state, print state, filament sensors and the light
+  always update at once. Other updates that arrive inside the interval are
+  held, and the latest values are sent when the interval ends.
 - **Temperature unit**: **Configure → Temperature unit** picks the unit for
   every printer temperature (sensors, setpoints, the dashboard card and its
   presets). It defaults to **°C**, the usual unit for 3D printing, even if

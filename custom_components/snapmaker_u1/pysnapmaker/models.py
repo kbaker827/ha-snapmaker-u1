@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from typing import Optional
 
 from .const import KLIPPER_STARTUP, STATE_STANDBY
-
-_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass
@@ -169,8 +166,10 @@ class PrintStats:
     # Klipper's error text for a failed print, and Snapmaker's coded error
     message: str = ""
     error: PrintError = field(default_factory=PrintError)
-    filament_total: float | None = None
-    estimated_time: float | None = None
+    # From the G-code file's metadata (the slicer's figures), when known
+    filament_total: float | None = None  # mm
+    estimated_time: float | None = None  # seconds
+    filament_weight: float | None = None  # grams
 
 
 @dataclass
@@ -226,6 +225,7 @@ class FilamentSensor:
 
     enabled: bool = True
     filament_detected: bool = True  # True = filament present
+
 
 @dataclass
 class Webcam:
@@ -498,6 +498,14 @@ class SnapmakerPrinterData:
                 return 0
             total_estimated = elapsed / progress
             return max(0, int(total_estimated - elapsed))
+
+    @property
+    def filament_remaining(self) -> Optional[float]:
+        """Filament still to be used by this print (mm), from the slicer total."""
+        total = self.print_stats.filament_total
+        if total is None:
+            return None
+        return round(max(0.0, total - (self.print_stats.filament_used or 0.0)), 1)
 
     @property
     def speed_factor_pct(self) -> int:
