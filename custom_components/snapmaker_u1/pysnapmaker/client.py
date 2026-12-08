@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import json
 import logging
 import re
@@ -61,6 +62,8 @@ from .const import (
     WS_NOTIFY_TIMELAPSE_EVENT,
     ENDPOINT_HISTORY_TOTALS,
     ENDPOINT_MACHINE_SYSTEM_INFO,
+    STATE_PAUSED,
+    STATE_PRINTING,
     WS_METHOD_UPGRADE_CHECK,
 )
 from .const import (
@@ -211,6 +214,35 @@ SNAPMAKER_OBJECTS = (
 HOST_LOAD_NOTIFY_INTERVAL = 30.0
 
 
+def _positive_float(value: Any) -> float | None:
+    """A metadata number above zero, else None (missing, zero or not a number)."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _url_host(host: str) -> str:
+    """Host as written in a URL: an IPv6 address goes in brackets."""
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]"
+    return host
+
+
+def printer_url(host: str, port: int, websocket: bool = False) -> str:
+    """Base URL of a printer: https on port 443, no port shown on 80 and 443."""
+    secure = port == 443
+    if websocket:
+        scheme = "wss" if secure else "ws"
+    else:
+        scheme = "https" if secure else "http"
+    netloc = _url_host(host) if port in (80, 443) else f"{_url_host(host)}:{port}"
+    return f"{scheme}://{netloc}"
+
+
 def _is_snapmaker_object(name: str) -> bool:
     return name in SNAPMAKER_OBJECTS or ex.tangle_sensor_index(name) is not None
 
@@ -240,7 +272,10 @@ class SnapmakerClient:
 
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
         self._ws_task: Optional[asyncio.Task] = None
-        self._metadata_tasks: set[asyncio.Task[None]] = set()
+        # Metadata fetches and withheld-update flushes, cancelled on stop
+        self._background_tasks: set[asyncio.Task[None]] = set()
+        # Sends an update withheld by refresh_interval once it ends
+        self._flush_handle: Optional[asyncio.TimerHandle] = None
         self._request_id = 0
         self._pending_requests: dict[int, asyncio.Future] = {}
         # WebSocket error messages already logged as warnings
@@ -310,17 +345,11 @@ class SnapmakerClient:
 
     @property
     def base_url(self) -> str:
-        if self.port in (80, 443):
-            scheme = "https" if self.port == 443 else "http"
-            return f"{scheme}://{self.host}"
-        return f"http://{self.host}:{self.port}"
+        return printer_url(self.host, self.port)
 
     @property
     def ws_url(self) -> str:
-        if self.port in (80, 443):
-            scheme = "wss" if self.port == 443 else "ws"
-            return f"{scheme}://{self.host}{WS_ENDPOINT}"
-        return f"ws://{self.host}:{self.port}{WS_ENDPOINT}"
+        return f"{printer_url(self.host, self.port, websocket=True)}{WS_ENDPOINT}"
 
     @property
     def camera_stream_url(self) -> str:
@@ -507,13 +536,22 @@ class SnapmakerClient:
                 await self._ws_task
             except asyncio.CancelledError:
                 pass
-        for task in self._metadata_tasks:
+        if self._flush_handle is not None:
+            self._flush_handle.cancel()
+            self._flush_handle = None
+        tasks = list(self._background_tasks)
+        for task in tasks:
             task.cancel()
-        if self._metadata_tasks:
-            await asyncio.gather(*self._metadata_tasks, return_exceptions=True)
-            self._metadata_tasks.clear()
-        if self._own_session and self._session and not self._session.closed:
-            await self._session.close()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._background_tasks.clear()
+        await self._close_own_session()
+
+    def _run_in_background(self, coro: Any) -> None:
+        """Run a coroutine without waiting for it; async_stop cancels it."""
+        task = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     # ------------------------------------------------------------------
     # Dynamic object discovery
@@ -1262,19 +1300,10 @@ class SnapmakerClient:
 
         if "print_stats" in status:
             ps = status["print_stats"]
-            if "state" in ps:
-                self._data.print_stats.state = ps["state"]
-            if "filename" in ps:
-                filename = ps.get("filename") or ""
-                self._data.print_stats.filename = filename
-                self._data.print_stats.filament_total = None
-                self._data.print_stats.estimated_time = None
-                if filename:
-                    # Even if the file name is the same, still refresh the metadata as
-                    # it may have been updated externally
-                    task = asyncio.create_task(self._fetch_file_metadata(filename))
-                    self._metadata_tasks.add(task)
-                    task.add_done_callback(self._metadata_tasks.discard)
+            if self._update_print_stats_state(ps):
+                # Print events and the print state shouldn't wait out the
+                # refresh interval
+                instant_change = True
 
             if "total_duration" in ps:
                 self._data.print_stats.total_duration = ps["total_duration"]
@@ -1457,16 +1486,62 @@ class SnapmakerClient:
             self._update_top_cover(status[PURIFIER_OBJECT])
             changed = True
 
-        if changed:
-            if self.refresh_interval <= 0:
+        if changed and not instant_change:
+            wait = self.refresh_interval - (time.monotonic() - self._last_refresh)
+            if self.refresh_interval <= 0 or wait <= 0:
                 instant_change = True
-            else:
-                # Only update if the refresh interval has elapsed since the last update
-                if (time.monotonic() - self._last_refresh) >= self.refresh_interval:
-                    instant_change = True
+            elif self._flush_handle is None:
+                # Send it when the interval ends, even if nothing else comes
+                self._flush_handle = asyncio.get_running_loop().call_later(
+                    wait, self._flush_withheld_update
+                )
         if instant_change:
-            self._last_refresh = time.monotonic()
-            await self._notify_callbacks()
+            await self._send_update()
+
+    async def _send_update(self) -> None:
+        """Pass the data on now; this covers any withheld update."""
+        if self._flush_handle is not None:
+            self._flush_handle.cancel()
+            self._flush_handle = None
+        self._last_refresh = time.monotonic()
+        await self._notify_callbacks()
+
+    def _flush_withheld_update(self) -> None:
+        self._flush_handle = None
+        self._run_in_background(self._send_update())
+
+    def _update_print_stats_state(self, ps: dict[str, Any]) -> bool:
+        """Apply print_stats' state and file name; True when the state changed.
+
+        Fetches the file's metadata for a new file, and again when a print of
+        the same file starts (it may have been sliced again). Full status
+        updates (HTTP polls, WebSocket reconnects) repeat the file name, and
+        don't fetch it again.
+        """
+        stats = self._data.print_stats
+        previous_state = stats.state
+        if "state" in ps:
+            stats.state = ps["state"]
+        fetch = False
+        if "filename" in ps:
+            filename = ps.get("filename") or ""
+            if filename != stats.filename:
+                stats.filename = filename
+                stats.filament_total = None
+                stats.estimated_time = None
+                stats.filament_weight = None
+                fetch = bool(filename)
+        state_changed = stats.state != previous_state
+        if (
+            state_changed
+            and stats.state == STATE_PRINTING
+            and previous_state != STATE_PAUSED
+            and stats.filename
+        ):
+            fetch = True
+        if fetch:
+            self._run_in_background(self._fetch_file_metadata(stats.filename))
+        return state_changed
 
     def _process_snapmaker_objects(self, status: dict[str, Any]) -> bool:
         """Snapmaker's own objects (machine state, AI checks, feeders...)."""
@@ -1574,7 +1649,7 @@ class SnapmakerClient:
     async def _notify_callbacks(self) -> None:
         for cb in list(self._callbacks):
             try:
-                if asyncio.iscoroutinefunction(cb):
+                if inspect.iscoroutinefunction(cb):
                     await cb(self._data)
                 else:
                     cb(self._data)
@@ -1639,19 +1714,16 @@ class SnapmakerClient:
             data = await self._get(
                 ENDPOINT_FILES_METADATA, params={"filename": filename}
             )
-            if filename != self._data.print_stats.filename:
-                return
-            result = data.get("result", {})
-
-            filament_total = result.get("filament_total")
-            if filament_total is not None:
-                self._data.print_stats.filament_total = float(filament_total)
-
-            estimated_time = result.get("estimated_time")
-            if estimated_time is not None:
-                self._data.print_stats.estimated_time = float(estimated_time)
-
-            await self._notify_callbacks()
+            stats = self._data.print_stats
+            if filename != stats.filename:
+                return  # another file started meanwhile
+            result = data.get("result")
+            if not isinstance(result, dict):
+                result = {}
+            stats.filament_total = _positive_float(result.get("filament_total"))
+            stats.estimated_time = _positive_float(result.get("estimated_time"))
+            stats.filament_weight = _positive_float(result.get("filament_weight_total"))
+            await self._send_update()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -2186,7 +2258,7 @@ class SnapmakerClient:
         Used before following a printer to a new address: nothing secret is
         sent to the new address. None when it can't be read.
         """
-        base = f"http://{host}" if port == 80 else f"http://{host}:{port}"
+        base = printer_url(host, port)
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(
@@ -2206,11 +2278,7 @@ class SnapmakerClient:
         cls, host: str, port: int = 80, api_key: str | None = None
     ) -> str:
         """Return CONNECTION_OK, CONNECTION_INVALID_AUTH or CONNECTION_CANNOT_CONNECT."""
-        scheme = "https" if port == 443 else "http"
-        if port in (80, 443):
-            base = f"{scheme}://{host}"
-        else:
-            base = f"http://{host}:{port}"
+        base = printer_url(host, port)
         headers: dict[str, str] = {}
         if api_key:
             headers["X-Api-Key"] = api_key
