@@ -45,6 +45,17 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.24.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.24.0)
+
+- **Home** and **Restart Klipper** buttons are unavailable during a print, so
+  a stray press can't ruin it. Restart Klipper still works after an error.
+- Print events carry the print's duration, filament used and weight,
+  progress and, for a failed print, the error message.
+- The services exist even when the printer was off at startup, and
+  `start_print` refuses while a print is running.
+- **Bed Target** is unavailable while Klipper isn't ready, like the other
+  setpoints.
+
 ### [1.23.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.23.0)
 
 - New sensors: **Filament Weight**, **Filament Remaining** and **Print Start
@@ -169,9 +180,9 @@ No Snapmaker account or cloud connection is required. The integration does
 |---|---|
 | Pause Print / Resume Print / Cancel Print | Control the active print |
 | Emergency Stop | Immediately halts all motion |
-| Home All Axes | `G28` |
-| Home X / Y / Z | Home a single axis |
-| Restart Klipper | Restarts the Klipper process |
+| Home All Axes | `G28` (not during a print) |
+| Home X / Y / Z | Home a single axis (not during a print) |
+| Restart Klipper | Restarts the Klipper process. Not during a print, but still available when Klipper is in an error or shutdown |
 | Reboot Printer | Reboots the printer's computer (not during a print, firmware upgrade, calibration or filament load) |
 | Resume Interrupted Print / Rescan T0–T3 Spool | Power-loss recovery and reading a spool's RFID tag again ([details](#snapmaker-firmware-features)) |
 | Reset Top Cover Filter | Resets the filter counter after fitting a new filter (Top Cover only) |
@@ -270,12 +281,14 @@ camera_view: live
 | `snapmaker_u1.execute_gcode` | Send any G-code command or macro |
 | `snapmaker_u1.set_bed_temperature` | Set heated-bed target (°C) |
 | `snapmaker_u1.set_nozzle_temperature` | Set a nozzle target (°C) by extruder index, without changing the active tool |
-| `snapmaker_u1.start_print` | Start a file that is already on the printer |
+| `snapmaker_u1.start_print` | Start a file that is already on the printer (refused while a print is running or paused) |
 | `snapmaker_u1.exclude_object` | Stop printing one labelled object of the running print ([details](#exclude-object)) |
 
 All services take the printer's `config_entry_id`. A service the printer can't
 carry out (off, Klipper not ready, command refused) fails with the printer's
-reason. Commands that take a while, such as homing or a long macro, are given up
+reason. The services exist even when no printer has loaded (for example, it
+was off when Home Assistant started): a call then fails with a "not loaded"
+error instead of "action not found". Commands that take a while, such as homing or a long macro, are given up
 to 10 minutes to finish.
 
 ### Diagnostics
@@ -1006,6 +1019,12 @@ these events:
 | `snapmaker_u1_first_layer_started` | Heating and probing are done and the first layer is being printed |
 | `snapmaker_u1_first_layer_complete` | The first layer is down (the second layer started); a good time to check the camera |
 
+Each event carries the printer's `entry_id` and `device_id`, the `state`,
+`filename`, `print_duration` and `total_duration` (seconds), `filament_used`
+(mm), `filament_weight` (grams, from the file; `null` when unknown) and
+`progress` (%). `snapmaker_u1_print_failed` also carries the printer's error
+`message`.
+
 A print starts heating as soon as it's started: the time between **Print
 started** and **First layer started** is the preheat and probing. The layer
 triggers need the print file to report layers (`SET_PRINT_STATS_INFO
@@ -1028,7 +1047,11 @@ automation:
     action:
       - service: notify.notify
         data:
-          message: "Your Snapmaker U1 print is done!"
+          message: >-
+            {{ trigger.event.data.filename }} is done after
+            {{ (trigger.event.data.total_duration / 3600) | round(1) }} h,
+            using {{ (trigger.event.data.filament_used / 1000) | round(2) }} m
+            of filament.
 ```
 
 You can also trigger on the **Print State** sensor. In the automation editor,

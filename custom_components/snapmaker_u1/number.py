@@ -106,6 +106,7 @@ STATIC_NUMBER_DESCRIPTIONS: list[SnapmakerNumberEntityDescription] = [
         icon="mdi:radiator",
         value_fn=lambda coordinator: coordinator.data.heater_bed.target,
         set_fn=lambda client, v: client.set_bed_temperature(v),
+        available_fn=lambda coordinator: coordinator.data.is_ready,
     ),
     SnapmakerNumberEntityDescription(
         key="fan_speed",

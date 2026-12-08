@@ -44,6 +44,7 @@ from .frontend import (
     async_remove_lovelace_resource,
 )
 from .pysnapmaker import SnapmakerAuthError
+from .pysnapmaker.const import STATE_PAUSED, STATE_PRINTING
 from .pysnapmaker.popstatus import PopKnomiClient, PopStatusClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -132,7 +133,8 @@ def _get_client(hass: HomeAssistant, call: ServiceCall):
     )
     if coordinator is None or coordinator.client is None:
         raise ServiceValidationError(
-            f"No Snapmaker U1 entry found for config_entry_id '{entry_id}'"
+            f"The Snapmaker U1 with config_entry_id '{entry_id}' is not loaded: "
+            "check that it exists and that the printer is on and reachable"
         )
     return coordinator.client
 
@@ -177,6 +179,11 @@ def _register_services(hass: HomeAssistant) -> None:
 
     async def handle_start_print(call: ServiceCall) -> None:
         client = _get_client(hass, call)
+        if client.data.print_stats.state in (STATE_PRINTING, STATE_PAUSED):
+            raise ServiceValidationError(
+                "A print is already running. Cancel or finish it before starting "
+                f"{call.data['filename']}."
+            )
         await _run_command(client.start_print(call.data["filename"]))
 
     hass.services.async_register(
@@ -208,7 +215,13 @@ def _register_services(hass: HomeAssistant) -> None:
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
-    """Register the bundled dashboard card."""
+    """Register the services and the bundled dashboard card.
+
+    The services are registered here, not per entry, so they exist even when
+    no printer has loaded (e.g. it was off when Home Assistant started): a
+    call then fails with a clear error instead of "action not found".
+    """
+    _register_services(hass)
     try:
         await async_register_frontend(hass)
     except Exception:  # noqa: BLE001 - the card is optional; never block setup
@@ -326,10 +339,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     try:
-        # Register services only once (first loaded entry)
-        if not hass.services.has_service(DOMAIN, SERVICE_EXECUTE_GCODE):
-            _register_services(hass)
-
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         _apply_temperature_unit(hass, entry)
         await async_ensure_card_resource(hass)
@@ -424,18 +433,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     if coordinator:
         await coordinator.async_shutdown()
-
-    # Unregister services when the last entry is removed
-    if not hass.data.get(DOMAIN):
-        for svc in (
-            SERVICE_EXECUTE_GCODE,
-            SERVICE_SET_BED_TEMPERATURE,
-            SERVICE_SET_NOZZLE_TEMPERATURE,
-            SERVICE_START_PRINT,
-            SERVICE_EXCLUDE_OBJECT,
-        ):
-            hass.services.async_remove(DOMAIN, svc)
-
     return unload_ok
 
 

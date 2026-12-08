@@ -35,6 +35,7 @@ from .pysnapmaker.const import (
     EVENT_FIRST_LAYER_COMPLETE,
     EVENT_FIRST_LAYER_STARTED,
     PRINT_STATE_EVENTS,
+    STATE_ERROR,
     STATE_PRINTING,
 )
 from .pysnapmaker.models import SnapmakerPrinterData
@@ -43,6 +44,16 @@ _LOGGER = logging.getLogger(__name__)
 
 # How often the usage counters are brought up to date while connected
 MAINTENANCE_TICK = timedelta(seconds=30)
+
+
+def _whole(value: Any) -> int | None:
+    """A number for event data, to the whole unit (None if missing)."""
+    return round(value) if isinstance(value, (int, float)) else None
+
+
+def _rounded(value: Any) -> float | None:
+    """A number for event data, to one decimal (None if missing)."""
+    return round(value, 1) if isinstance(value, (int, float)) else None
 
 
 class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]):
@@ -220,11 +231,20 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
 
     def _fire_event(self, event_name: str, data: SnapmakerPrinterData) -> None:
         """Fire one of the integration's events for this printer."""
+        stats = data.print_stats
         event_data: dict[str, Any] = {
             "entry_id": self.entry.entry_id,
-            "state": data.print_stats.state,
-            "filename": data.print_stats.filename,
+            "state": stats.state,
+            "filename": stats.filename,
+            # For notifications: how long it took and how much it used
+            "print_duration": _whole(stats.print_duration),
+            "total_duration": _whole(stats.total_duration),
+            "filament_used": _rounded(stats.filament_used),
+            "filament_weight": _rounded(stats.filament_weight),
+            "progress": _rounded(data.print_progress_pct),
         }
+        if stats.state == STATE_ERROR and stats.message:
+            event_data["message"] = stats.message
 
         # Attach device_id so automations can filter by device
         device = dr.async_get(self.hass).async_get_device(
