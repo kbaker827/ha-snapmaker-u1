@@ -9,6 +9,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -43,7 +44,8 @@ async def async_setup_entry(
 
     coordinator: SnapmakerDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    entities: list[BinarySensorEntity] = [
+    entities: list[BinarySensorEntity] = [SnapmakerOnlineSensor(coordinator)]
+    entities += [
         SnapmakerBinarySensor(coordinator, description)
         for description in [
             *PRINTER_BINARY_SENSORS,
@@ -174,6 +176,30 @@ class SnapmakerFilamentBinarySensor(SnapmakerBinarySensor):
         id_prefix = unique_id_prefix(coordinator.entry)
         self._attr_unique_id = f"{id_prefix}filament_{sensor_key}"
         self._attr_has_entity_name = False  # Use full name set in description
+
+
+class SnapmakerOnlineSensor(SnapmakerBaseEntity, BinarySensorEntity):
+    """On while Home Assistant can reach the printer.
+
+    Unlike every other entity it stays available when the printer is off, so
+    automations can trigger on the printer going offline or coming back.
+    """
+
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "online"
+
+    def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{unique_id_prefix(coordinator.entry)}online"
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.last_update_success)
 
 
 class PopStatusPrinterLink(PopStatusEntity, BinarySensorEntity):

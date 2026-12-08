@@ -12,10 +12,28 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_API_KEY, CONF_ENTRY_TYPE, DATA_POPSTATUS, DOMAIN, is_accessory_entry
+from .const import (
+    CONF_API_KEY,
+    CONF_ENTRY_TYPE,
+    CONF_SERIAL,
+    DATA_POPSTATUS,
+    DOMAIN,
+    is_accessory_entry,
+)
 from .coordinator import SnapmakerDataUpdateCoordinator
 
-_REDACT = {CONF_API_KEY}
+# The serial number is redacted too: diagnostics often end up in public issues
+_REDACT = {CONF_API_KEY, CONF_SERIAL}
+
+
+def _state_snapshot(data: Any) -> dict[str, Any] | None:
+    """Everything the integration knows about the printer, for bug reports."""
+    if data is None:
+        return None
+    try:
+        return async_redact_data(dataclasses.asdict(data), _REDACT)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must still download
+        return {"error": f"Could not read the state: {exc}"}
 
 
 async def async_get_config_entry_diagnostics(
@@ -57,6 +75,8 @@ async def async_get_config_entry_diagnostics(
 
     return {
         "config_entry": config_info,
+        "options": dict(entry.options),
+        "state": _state_snapshot(data),
         "printer": {
             "name": data.printer_name if data else "unknown",
             "firmware_version": data.firmware_version if data else "unknown",

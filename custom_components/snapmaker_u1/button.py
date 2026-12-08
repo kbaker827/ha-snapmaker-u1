@@ -109,9 +109,11 @@ BUTTON_DESCRIPTIONS: list[SnapmakerButtonEntityDescription] = [
         translation_key="restart_klipper",
         icon="mdi:restart",
         press_fn=lambda client: client.restart_klipper(),
-        # Restarting Klipper ends a print; it stays usable when Klipper is
-        # down, as the way out of an error or shutdown
-        available_fn=lambda coordinator: not _print_running(coordinator),
+        # Restarting Klipper ends a print. It stays usable whenever Klipper
+        # isn't ready: after a shutdown mid-print (e.g. thermal runaway) the
+        # print state can still read "printing", and restarting is the way out.
+        available_fn=lambda coordinator: not coordinator.data.is_ready
+        or not _print_running(coordinator),
     ),
 ]
 

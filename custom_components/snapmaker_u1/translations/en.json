@@ -178,6 +178,7 @@
       "is_printing": { "name": "Printing" },
       "is_paused": { "name": "Paused" },
       "has_error": { "name": "Error" },
+      "online": { "name": "Online" },
       "popstatus_printer_link": { "name": "Printer connection" },
       "popknomi_printer_link": { "name": "Printer connection" }
     },
