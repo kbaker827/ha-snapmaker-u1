@@ -16,6 +16,7 @@ shows your printer's real camera and values.</sub>
 
 ## Contents
 
+- [What's new](#whats-new)
 - [How it works](#how-it-works)
 - [Features](#features)
 - [Dashboard card](#dashboard-card)
@@ -35,6 +36,62 @@ shows your printer's real camera and values.</sub>
 - [Troubleshooting](#troubleshooting)
 - [Technical notes](#technical-notes)
 - [Development](#development)
+
+---
+
+## What's new
+
+The latest releases in brief. Each heading links to the full release notes,
+and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
+on GitHub.
+
+### [1.23.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.23.0)
+
+- New sensors: **Filament Weight**, **Filament Remaining** and **Print Start
+  Time**.
+- **Total Filament** and **Estimated Print Time** no longer drop to
+  unavailable after a reconnect, during the HTTP fallback poll or when a print
+  ends.
+- **Refresh interval** no longer drops updates: the latest values are sent
+  when the interval ends, and print state changes are sent at once.
+- **Print ETA** no longer carries over from the previous print.
+- Following a printer to a new address works on port 443, and IPv6 addresses
+  give valid URLs.
+
+### [1.22.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.22.0)
+
+- **Time Remaining** and **Print ETA** use the slicer's estimate from the
+  file, like the printer's screen. Thanks to @sillyfrog.
+- New **Total Filament** and **Estimated Print Time** sensors.
+- Optional **Refresh interval** to limit how often live updates reach Home
+  Assistant.
+
+### [1.21.1](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.21.1) and [1.21.2](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.21.2)
+
+- On stock firmware, the camera runs at about 5 frames a second, and
+  snapshots come back at once. Thanks to @MrJosu.
+- The stock firmware camera no longer freezes on a half-written frame.
+  Thanks to @nfischer.
+
+### [1.21.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.21.0)
+
+- New **Display Message**, **Idle State**, **Bed Mesh Range**, **CPU Usage**,
+  **Memory Usage** and **Cloud Download** sensors.
+- **Timelapse Recording** binary sensor and a **Tangle Detection Factor**
+  setting for each toolhead.
+
+### [1.20.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.20.0)
+
+- Snapmaker firmware features: print error, activity, toolhead and feeder
+  sensors, power-loss resume, print preference and AI detection switches,
+  spool details from RFID tags, cavity fan control and a reboot button.
+  See [Snapmaker firmware features](#snapmaker-firmware-features).
+
+### [1.19.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.19.0)
+
+- Firmware update entity, print history sensors, discovery, maintenance
+  counters and first layer triggers.
+- Entities keep their IDs when the printer's IP address changes.
 
 ---
 
