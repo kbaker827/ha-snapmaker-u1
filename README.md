@@ -45,6 +45,18 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.25.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.25.0)
+
+- New **Online** binary sensor that stays available when the printer is off,
+  for automations on the printer going offline or coming back.
+- **Restart Klipper** is available again after Klipper shuts down mid-print
+  (1.24.0 kept it off then).
+- A pasted address like `http://192.168.1.42/` or `u1.local:7125` works when
+  adding or reconfiguring a printer.
+- **Print Preview** reloads when the same file name is printed again.
+- Diagnostics include the options and the full printer state, with the serial
+  number redacted.
+
 ### [1.24.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.24.0)
 
 - **Home** and **Restart Klipper** buttons are unavailable during a print, so
@@ -165,6 +177,7 @@ No Snapmaker account or cloud connection is required. The integration does
 ### Binary sensors
 | Entity | Description |
 |---|---|
+| Online | On while Home Assistant can reach the printer. Unlike the other entities it stays available when the printer is off, so automations can trigger on it going offline or coming back (diagnostic) |
 | Printer Ready | On when Klipper reports `ready` |
 | Printing | On while a print is running |
 | Paused | On while a print is paused |
@@ -182,7 +195,7 @@ No Snapmaker account or cloud connection is required. The integration does
 | Emergency Stop | Immediately halts all motion |
 | Home All Axes | `G28` (not during a print) |
 | Home X / Y / Z | Home a single axis (not during a print) |
-| Restart Klipper | Restarts the Klipper process. Not during a print, but still available when Klipper is in an error or shutdown |
+| Restart Klipper | Restarts the Klipper process. Not during a running print, but always available when Klipper isn't ready (an error or shutdown, even one that happened mid-print) |
 | Reboot Printer | Reboots the printer's computer (not during a print, firmware upgrade, calibration or filament load) |
 | Resume Interrupted Print / Rescan T0–T3 Spool | Power-loss recovery and reading a spool's RFID tag again ([details](#snapmaker-firmware-features)) |
 | Reset Top Cover Filter | Resets the filter counter after fitting a new filter (Top Cover only) |
@@ -293,8 +306,9 @@ to 10 minutes to finish.
 
 ### Diagnostics
 **Settings → Devices & Services → Snapmaker U1 → ⋮ → Download diagnostics**
-gives you the printer state, connection status, camera URLs and Top Cover
-state. Your API key is redacted automatically. A PopStatus or PopKnomi entry
+gives you the integration's options, everything it knows about the printer's
+state, connection status, camera URLs and Top Cover state. Your API key and the
+printer's serial number are redacted automatically. A PopStatus or PopKnomi entry
 has its own diagnostics with its address and last reported settings.
 
 ---
@@ -950,7 +964,9 @@ a new tab, where you can view and use it.
    address just because something announced the serial there): reconfigure
    the entry instead.
 4. For a printer, enter:
-   - **IP Address**: the local IP of your printer (e.g. `192.168.1.42`)
+   - **IP Address**: the local IP of your printer (e.g. `192.168.1.42`).
+     A pasted web address such as `http://192.168.1.42/` or `192.168.1.42:7125`
+     works too: the port in it replaces the Port field
    - **Port**: `80` by default (Moonraker is proxied through nginx)
    - **API Key**: leave blank unless you have configured Moonraker authentication
 
