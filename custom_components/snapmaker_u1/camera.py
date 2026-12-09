@@ -74,7 +74,18 @@ class _CameraFetchError(Exception):
 
 
 class _PartialFrameError(_CameraFetchError):
-    """monitor.jpg was read while the printer was still writing it."""
+    """monitor.jpg was read while the printer was still writing it.
+
+    ``frame`` is the read, if it was whole apart from the end marker. It is
+    kept out of the exception's args so logging the error doesn't print the
+    image (issue #66).
+    """
+
+    def __init__(
+        self, message: str, frame: tuple[bytes | None, bool] | None = None
+    ) -> None:
+        super().__init__(message)
+        self.frame = frame
 
 
 def _is_complete_jpeg(body: bytes) -> bool:
@@ -307,10 +318,10 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
             except _PartialFrameError as exc:
                 partial = exc
                 _LOGGER.debug("Half-written monitor.jpg, reading it again: %s", exc)
-        if partial.args[1:]:
+        if partial.frame is not None:
             # Every read lacked the end marker but was otherwise whole: this
             # camera's JPEGs may just end differently, so use the last one
-            return partial.args[1]
+            return partial.frame
         raise partial
 
     async def _read_monitor(
@@ -336,7 +347,9 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
                 )
             result = (body, _frame_age(resp.headers) <= MONITOR_FRESH)
             if not _is_complete_jpeg(body):
-                raise _PartialFrameError("no JPEG end marker", result)
+                raise _PartialFrameError(
+                    f"no JPEG end marker ({len(body)} bytes)", result
+                )
             return result
 
     async def _wake_monitor(self) -> None:

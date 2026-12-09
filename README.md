@@ -45,6 +45,11 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.25.1](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.25.1)
+
+- With debug logging on, a half-written stock firmware camera frame is logged
+  by its size, not as the whole image (about 100 KB per line before).
+
 ### [1.25.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.25.0)
 
 - New **Online** binary sensor that stays available when the printer is off,

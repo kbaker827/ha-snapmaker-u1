@@ -8,6 +8,7 @@ newer than its request.
 """
 import asyncio
 from email.utils import formatdate
+import logging
 import math
 from unittest.mock import AsyncMock, MagicMock
 
@@ -291,3 +292,19 @@ def test_monitor_is_last_fallback_for_internal_camera():
     candidates = entity._snapshot_candidates()
 
     assert candidates[-1] == ("monitor", f"http://192.0.2.10{CAMERA_MONITOR_PATH}")
+
+
+async def test_half_written_frame_log_gives_the_size_not_the_bytes(caplog):
+    """The debug line for a frame without its end marker used to print the
+    whole partial frame, ~100 KB per line on a real printer (issue #66)."""
+    printer = FakePrinter(awake=True)
+    printer.torn = ["no_eoi"]
+    caplog.set_level(logging.DEBUG, logger=camera_module.__name__)
+
+    await _run(printer, AsyncMock(side_effect=printer.wake))
+
+    lines = [r.getMessage() for r in caplog.records if "Half-written" in r.getMessage()]
+    assert lines
+    for line in lines:
+        assert "frame" not in line
+        assert "bytes" in line
