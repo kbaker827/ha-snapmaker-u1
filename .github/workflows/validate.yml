@@ -16,6 +16,3 @@ jobs:
         uses: hacs/action@main
         with:
           category: integration
-          # The icon ships in custom_components/snapmaker_u1/brand/ (Home
-          # Assistant 2026.3+), not in the home-assistant/brands repository.
-          ignore: brands
