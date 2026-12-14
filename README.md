@@ -45,6 +45,18 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.26.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.26.0)
+
+Three features borrowed from the
+[Bambu Lab integration](https://github.com/greghesp/ha-bambulab):
+
+- New **Move axis** service to jog the toolhead or bed, and **Extrude or
+  retract filament** service for the active tool. Both are refused while a
+  print is running or paused.
+- New **Print Snapshot** image: a camera still retaken every few seconds or
+  minutes while printing, set with the **Print Snapshot Interval** number
+  (0, the default, is off).
+
 ### [1.25.1](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.25.1)
 
 - With debug logging on, a half-written stock firmware camera frame is logged
@@ -293,6 +305,19 @@ camera_view: live
   loaded or when the file has no thumbnail (enable thumbnails in your slicer).
 - Show it on a dashboard with a Picture Entity or Tile card.
 
+### Print snapshot
+- **Print Snapshot** (`image.<printer>_print_snapshot`): a still from the
+  Webcam, taken when a print starts and then every **Print Snapshot Interval**
+  seconds while the print runs or is paused.
+- **Print Snapshot Interval** (`number.<printer>_print_snapshot_interval`,
+  under Configuration) is 0, off, until you set it. Up to 3600 seconds. It is
+  kept across restarts.
+- The last still stays after the print ends or when a capture fails, and the
+  image's last-updated time says when it was taken. It is unavailable until
+  the first still.
+- Use it for a print-progress notification without streaming the camera, or
+  to see how a print looked when it ended.
+
 ### Services
 | Service | Description |
 |---|---|
@@ -301,6 +326,8 @@ camera_view: live
 | `snapmaker_u1.set_nozzle_temperature` | Set a nozzle target (°C) by extruder index, without changing the active tool |
 | `snapmaker_u1.start_print` | Start a file that is already on the printer (refused while a print is running or paused) |
 | `snapmaker_u1.exclude_object` | Stop printing one labelled object of the running print ([details](#exclude-object)) |
+| `snapmaker_u1.move_axis` | Jog X or Y (toolhead) or Z (bed) by a distance in mm; the axis must be homed. Refused during a print |
+| `snapmaker_u1.extrude` | Push out (positive length) or pull back (negative) up to 50 mm of filament on the active tool, at 1–20 mm/s. The nozzle must be hot. Refused during a print |
 
 All services take the printer's `config_entry_id`. A service the printer can't
 carry out (off, Klipper not ready, command refused) fails with the printer's

@@ -78,6 +78,8 @@ async def test_services_exist_before_any_printer_loads():
         "set_nozzle_temperature",
         "start_print",
         "exclude_object",
+        "move_axis",
+        "extrude",
     }
 
 

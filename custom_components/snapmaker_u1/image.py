@@ -1,4 +1,4 @@
-"""Image platform: preview thumbnail of the file being printed."""
+"""Image platform: preview thumbnail of the file being printed, and the print snapshot."""
 from __future__ import annotations
 
 import asyncio
@@ -15,6 +15,7 @@ from .const import DOMAIN, unique_id_prefix
 from .pysnapmaker import SnapmakerAuthError
 from .pysnapmaker.const import STATE_PAUSED, STATE_PRINTING
 from .coordinator import SnapmakerDataUpdateCoordinator
+from .print_snapshot import PrintSnapshotImage
 from .sensor import SnapmakerBaseEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -26,7 +27,9 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: SnapmakerDataUpdateCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([SnapmakerPrintPreview(hass, coordinator)])
+    async_add_entities(
+        [SnapmakerPrintPreview(hass, coordinator), PrintSnapshotImage(hass, coordinator)]
+    )
 
 
 class SnapmakerPrintPreview(SnapmakerBaseEntity, ImageEntity):

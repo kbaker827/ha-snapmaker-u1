@@ -179,6 +179,16 @@ REQUEST_TIMEOUT = 10
 # printer carried them out.
 COMMAND_TIMEOUT = 600
 
+# Jog speeds (mm/min) for move_axis: X/Y at 100 mm/s, Z at 10 mm/s
+JOG_FEED_RATES = {"X": 6000, "Y": 6000, "Z": 600}
+# Filament feed speed (mm/s) for extrude
+DEFAULT_EXTRUDE_SPEED = 5
+
+
+def _gcode_number(value: float) -> str:
+    """A G-code argument without exponent notation (1e-05 breaks parsing)."""
+    return f"{value:.3f}".rstrip("0").rstrip(".") or "0"
+
 
 def _product_info(data: Any) -> dict[str, Any] | None:
     """Snapmaker's product_info from a /machine/system_info reply."""
@@ -2182,6 +2192,60 @@ class SnapmakerClient:
         if not (0 <= tool_index <= 3):
             raise ValueError(f"Tool index must be 0–3, got {tool_index}")
         await self.execute_gcode(f"T{tool_index}")
+
+    async def move_axis(self, axis: str, distance: float) -> None:
+        """Jog one axis by ``distance`` mm, relative to where it is now.
+
+        The G-code state (absolute/relative mode, feed rate) is saved and
+        restored around the move, so a later command isn't left in relative
+        mode. Klipper itself refuses moves outside the axis limits.
+        """
+        axis = axis.upper()
+        if axis not in JOG_FEED_RATES:
+            raise ValueError(f"Axis must be X, Y or Z, got {axis}")
+        if not distance:
+            raise ValueError("Distance must not be 0")
+        if axis.lower() not in self._data.toolhead.homed_axes.lower():
+            raise ValueError(f"Home the {axis} axis before moving it")
+        await self._run_with_saved_state(
+            "ha_move_axis",
+            f"G91\nG1 {axis}{_gcode_number(distance)} F{JOG_FEED_RATES[axis]}",
+        )
+
+    async def extrude(self, length: float, speed: float = DEFAULT_EXTRUDE_SPEED) -> None:
+        """Push (positive) or pull back (negative) filament on the active tool.
+
+        Only the active tool: selecting another one would make the U1
+        physically change tools. ``speed`` is in mm/s.
+        """
+        if not length:
+            raise ValueError("Length must not be 0")
+        extruder_key = self._data.toolhead.active_extruder or "extruder"
+        extruder = self._data.extruders.get(extruder_key)
+        if extruder is not None and not extruder.can_extrude:
+            tool = "T0" if extruder_key == "extruder" else f"T{extruder_key[8:]}"
+            raise ValueError(
+                f"{tool} is too cold to extrude: heat the nozzle first"
+            )
+        await self._run_with_saved_state(
+            "ha_extrude",
+            f"M83\nG1 E{_gcode_number(length)} F{round(speed * 60)}",
+        )
+
+    async def _run_with_saved_state(self, name: str, script: str) -> None:
+        """Run ``script`` between SAVE_GCODE_STATE and RESTORE_GCODE_STATE.
+
+        Klipper stops a script at the first failing line ("Move out of
+        range", a cold nozzle), so the restore is sent on its own afterwards:
+        otherwise a failed jog would leave the printer in relative mode.
+        """
+        try:
+            await self.execute_gcode(f"SAVE_GCODE_STATE NAME={name}\n{script}")
+        finally:
+            try:
+                await self.execute_gcode(f"RESTORE_GCODE_STATE NAME={name}")
+            except Exception as exc:  # noqa: BLE001 - keep the original error
+                _LOGGER.warning("Could not restore the G-code state: %s", exc)
 
     async def start_camera_monitor(self) -> None:
         """Ask the stock firmware to write camera frames to monitor.jpg.

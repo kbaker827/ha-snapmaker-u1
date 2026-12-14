@@ -6,6 +6,7 @@ import pytest
 
 from pysnapmaker import SnapmakerClient
 from pysnapmaker.client import COMMAND_TIMEOUT, REQUEST_TIMEOUT
+from pysnapmaker.models import ExtruderData
 
 
 @pytest.fixture
@@ -93,3 +94,105 @@ async def test_websocket_error_fails_the_waiting_request():
 
     future.set_exception.assert_called_once()
     assert 7 not in client._pending_requests
+
+
+# --- jog and extrude (ported from ha-bambulab's move_axis / extrude_retract) ------
+
+
+def _scripts(client):
+    """Every G-code line sent, across all requests."""
+    return [
+        line
+        for call in client._post.await_args_list
+        for line in call.args[1]["script"].split("\n")
+    ]
+
+
+async def test_move_axis_moves_relative_and_restores_gcode_state(client):
+    client._data.toolhead.homed_axes = "xyz"
+
+    await client.move_axis("x", -10)
+
+    assert _scripts(client) == [
+        "SAVE_GCODE_STATE NAME=ha_move_axis",
+        "G91",
+        "G1 X-10 F6000",
+        "RESTORE_GCODE_STATE NAME=ha_move_axis",
+    ]
+    assert client._post.await_args.kwargs["timeout"] == COMMAND_TIMEOUT
+
+
+async def test_move_axis_moves_z_slowly(client):
+    client._data.toolhead.homed_axes = "xyz"
+
+    await client.move_axis("Z", 0.5)
+
+    assert "G1 Z0.5 F600" in _scripts(client)
+
+
+async def test_move_axis_refuses_an_unhomed_axis(client):
+    client._data.toolhead.homed_axes = "xy"
+
+    with pytest.raises(ValueError, match="Home the Z axis"):
+        await client.move_axis("Z", 5)
+    client._post.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("axis", "distance"), [("E", 5), ("X", 0)])
+async def test_move_axis_rejects_bad_arguments(client, axis, distance):
+    client._data.toolhead.homed_axes = "xyz"
+
+    with pytest.raises(ValueError):
+        await client.move_axis(axis, distance)
+    client._post.assert_not_awaited()
+
+
+async def test_extrude_uses_relative_e_on_the_active_tool(client):
+    client._data.toolhead.active_extruder = "extruder2"
+    client._data.extruders["extruder2"] = ExtruderData(can_extrude=True)
+
+    await client.extrude(-5, speed=4)
+
+    assert _scripts(client) == [
+        "SAVE_GCODE_STATE NAME=ha_extrude",
+        "M83",
+        "G1 E-5 F240",
+        "RESTORE_GCODE_STATE NAME=ha_extrude",
+    ]
+    # Never a T command: that would make the U1 change tools.
+    assert not any(line.startswith("T") for line in _scripts(client))
+
+
+async def test_extrude_refuses_a_cold_nozzle(client):
+    client._data.toolhead.active_extruder = "extruder"
+    client._data.extruders["extruder"] = ExtruderData(can_extrude=False)
+
+    with pytest.raises(ValueError, match="T0 is too cold"):
+        await client.extrude(10)
+    client._post.assert_not_awaited()
+
+
+async def test_extrude_rejects_zero_length(client):
+    client._data.extruders["extruder"] = ExtruderData(can_extrude=True)
+
+    with pytest.raises(ValueError):
+        await client.extrude(0)
+    client._post.assert_not_awaited()
+
+
+async def test_failed_jog_still_restores_the_gcode_state(client):
+    client._data.toolhead.homed_axes = "xyz"
+    client._post.side_effect = [RuntimeError("Move out of range"), {}]
+
+    with pytest.raises(RuntimeError, match="out of range"):
+        await client.move_axis("X", 300)
+
+    assert _scripts(client)[-1] == "RESTORE_GCODE_STATE NAME=ha_move_axis"
+
+
+async def test_tiny_distances_are_not_written_in_exponent_notation(client):
+    client._data.toolhead.homed_axes = "xyz"
+
+    await client.move_axis("Z", 0.0004)
+
+    assert "e" not in _scripts(client)[2].lower().split("f")[0][1:]

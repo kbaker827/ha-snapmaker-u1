@@ -198,10 +198,12 @@
       "webcam": { "name": "Webcam" }
     },
     "image": {
-      "print_preview": { "name": "Print Preview" }
+      "print_preview": { "name": "Print Preview" },
+      "print_snapshot": { "name": "Print Snapshot" }
     },
     "number": {
       "bed_target": { "name": "Bed Target Temperature" },
+      "print_snapshot_interval": { "name": "Print Snapshot Interval" },
       "fan_speed_setpoint": { "name": "Part Cooling Fan Speed" },
       "nozzle_target_setpoint": { "name": "Nozzle Target Temperature" },
       "speed_factor_setpoint": { "name": "Print Speed Override" },
@@ -306,6 +308,42 @@
         "name": {
           "name": "Object name",
           "description": "The object's name, as listed in the Current Object sensor's \"objects\" attribute."
+        }
+      }
+    },
+    "move_axis": {
+      "name": "Move axis",
+      "description": "Jog the toolhead (X, Y) or the bed (Z) by a distance from where it is now. The axis must be homed. Refused while a print is running or paused.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The config entry ID for the printer."
+        },
+        "axis": {
+          "name": "Axis",
+          "description": "The axis to move."
+        },
+        "distance": {
+          "name": "Distance",
+          "description": "How far to move, in mm. Negative moves toward 0."
+        }
+      }
+    },
+    "extrude": {
+      "name": "Extrude or retract filament",
+      "description": "Push filament out of the active tool's nozzle, or pull it back with a negative length. The nozzle must be hot. Refused while a print is running or paused.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The config entry ID for the printer."
+        },
+        "length": {
+          "name": "Length",
+          "description": "Filament to push out, in mm (up to 50). Negative retracts."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "Feed speed in mm/s."
         }
       }
     }
