@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import AsyncIterator
 from typing import Any, Callable, Optional
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
@@ -113,6 +114,15 @@ CONNECTION_CANNOT_CONNECT = "cannot_connect"
 
 class SnapmakerAuthError(Exception):
     """The printer rejected the API key (HTTP 401)."""
+
+
+def _printer_file_path(filename: str) -> str:
+    """A file path inside a Moonraker root, refusing anything that leaves it."""
+    path = filename.replace("\\", "/").strip().lstrip("/")
+    parts = path.split("/")
+    if not path or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"Not a valid file name: {filename!r}")
+    return path
 
 
 def _raise_for_status(resp: aiohttp.ClientResponse) -> None:
@@ -1044,6 +1054,21 @@ class SnapmakerClient:
 
         self._timelapse_refresh_task = asyncio.create_task(refresh())
 
+    async def stream_timelapse(
+        self, filename: str, chunk_size: int = 1 << 16
+    ) -> AsyncIterator[bytes]:
+        """Yield a timelapse video from the printer in chunks."""
+        path = _printer_file_path(filename)
+        async with self._session.get(
+            f"{self.base_url}/server/files/timelapse/{quote(path)}",
+            headers=self.headers,
+            # Large videos over Wi-Fi: no total limit, but don't hang on a stall
+            timeout=aiohttp.ClientTimeout(total=None, sock_read=REQUEST_TIMEOUT * 3),
+        ) as resp:
+            _raise_for_status(resp)
+            async for chunk in resp.content.iter_chunked(chunk_size):
+                yield chunk
+
     def timelapse_url(self, filename: str) -> str:
         """Download URL of a file in Moonraker's "timelapse" root."""
         return f"{self.base_url}/server/files/timelapse/{quote(filename)}"
@@ -1898,6 +1923,23 @@ class SnapmakerClient:
     # ------------------------------------------------------------------
     # Printer control commands
     # ------------------------------------------------------------------
+
+    async def delete_file(self, filename: str) -> None:
+        """Delete a G-code file from the printer.
+
+        Refuses the file of the print that is running or paused.
+        """
+        path = _printer_file_path(filename)
+        stats = self._data.print_stats
+        printing = (stats.filename or "").replace("\\", "/").lstrip("/")
+        if stats.state in (STATE_PRINTING, STATE_PAUSED) and printing == path:
+            raise ValueError(f"{path} is being printed: cancel the print first")
+        async with self._session.delete(
+            f"{self.base_url}{ENDPOINT_FILES_GCODES}{quote(path)}",
+            headers=self.headers,
+            timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
+        ) as resp:
+            _raise_for_status(resp)
 
     async def pause_print(self) -> None:
         """Pause the active print."""

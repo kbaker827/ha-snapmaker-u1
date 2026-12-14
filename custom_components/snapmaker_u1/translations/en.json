@@ -204,6 +204,7 @@
     "number": {
       "bed_target": { "name": "Bed Target Temperature" },
       "print_snapshot_interval": { "name": "Print Snapshot Interval" },
+      "pause_at_layer": { "name": "Pause at Layer" },
       "fan_speed_setpoint": { "name": "Part Cooling Fan Speed" },
       "nozzle_target_setpoint": { "name": "Nozzle Target Temperature" },
       "speed_factor_setpoint": { "name": "Print Speed Override" },
@@ -344,6 +345,34 @@
         "speed": {
           "name": "Speed",
           "description": "Feed speed in mm/s."
+        }
+      }
+    },
+    "delete_file": {
+      "name": "Delete file",
+      "description": "Delete a G-code file from the printer. The file of the print that is running or paused can't be deleted.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The config entry ID for the printer."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "The file's path on the printer, as the Filename sensor shows it."
+        }
+      }
+    },
+    "save_timelapse": {
+      "name": "Save timelapse",
+      "description": "Copy a timelapse video from the printer to Home Assistant's media folder (My media → snapmaker_u1). Returns the saved file's path.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The config entry ID for the printer."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "The video to save. Leave empty for the newest one (the Last Timelapse sensor)."
         }
       }
     }

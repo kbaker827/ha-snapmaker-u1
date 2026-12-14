@@ -7,7 +7,13 @@ from collections.abc import Awaitable
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform, UnitOfTemperature
-from homeassistant.core import HomeAssistant, ServiceCall, callback
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+    callback,
+)
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     ConfigEntryNotReady,
@@ -46,6 +52,7 @@ from .frontend import (
 from .pysnapmaker import SnapmakerAuthError
 from .pysnapmaker.const import STATE_PAUSED, STATE_PRINTING
 from .pysnapmaker.popstatus import PopKnomiClient, PopStatusClient
+from .timelapse_backup import async_save_timelapse, media_content_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,6 +93,8 @@ SERVICE_START_PRINT = "start_print"
 SERVICE_EXCLUDE_OBJECT = "exclude_object"
 SERVICE_MOVE_AXIS = "move_axis"
 SERVICE_EXTRUDE = "extrude"
+SERVICE_DELETE_FILE = "delete_file"
+SERVICE_SAVE_TIMELAPSE = "save_timelapse"
 
 # Service schemas
 EXECUTE_GCODE_SCHEMA = vol.Schema(
@@ -144,6 +153,18 @@ EXTRUDE_SCHEMA = vol.Schema(
         vol.Optional("speed", default=5): vol.All(
             vol.Coerce(float), vol.Range(min=1, max=20)
         ),
+    }
+)
+DELETE_FILE_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Required("filename"): cv.string,
+    }
+)
+SAVE_TIMELAPSE_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Optional("filename"): cv.string,
     }
 )
 
@@ -259,6 +280,41 @@ def _register_services(hass: HomeAssistant) -> None:
         DOMAIN, SERVICE_MOVE_AXIS, handle_move_axis, MOVE_AXIS_SCHEMA
     )
     hass.services.async_register(DOMAIN, SERVICE_EXTRUDE, handle_extrude, EXTRUDE_SCHEMA)
+
+    async def handle_delete_file(call: ServiceCall) -> None:
+        client = _get_client(hass, call)
+        await _run_command(client.delete_file(call.data["filename"]))
+
+    async def handle_save_timelapse(call: ServiceCall) -> ServiceResponse:
+        client = _get_client(hass, call)
+        filename = call.data.get("filename") or client.data.last_timelapse
+        if not filename:
+            raise ServiceValidationError(
+                "The printer has no timelapse video yet: give a file name, or "
+                "record a print with timelapse on"
+            )
+        result: dict[str, str] = {}
+
+        async def save() -> None:
+            path = await async_save_timelapse(hass, client, filename)
+            result["path"] = str(path)
+            content_id = media_content_id(hass, path)
+            if content_id:
+                result["media_content_id"] = content_id
+
+        await _run_command(save())
+        return result
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_DELETE_FILE, handle_delete_file, DELETE_FILE_SCHEMA
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SAVE_TIMELAPSE,
+        handle_save_timelapse,
+        SAVE_TIMELAPSE_SCHEMA,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:

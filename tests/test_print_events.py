@@ -34,6 +34,7 @@ def coordinator():
     coordinator.hass = MagicMock()
     coordinator._last_print_state = None
     coordinator._last_layer = None
+    coordinator.pause_at_layer = 0
     coordinator.maintenance = MagicMock(async_load=AsyncMock())
     # Run the real event helpers on the mock
     for name in ("_fire_event", "_fire_layer_events", "_update_maintenance"):

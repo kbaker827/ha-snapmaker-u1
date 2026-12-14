@@ -185,3 +185,45 @@ extrude:
           max: 20
           step: 0.5
           unit_of_measurement: mm/s
+
+delete_file:
+  name: Delete file
+  description: >
+    Delete a G-code file from the printer. The file of the print that is
+    running or paused can't be deleted.
+  fields:
+    config_entry_id:
+      name: Config Entry
+      description: The config entry ID for the printer.
+      required: true
+      selector:
+        config_entry:
+          integration: snapmaker_u1
+    filename:
+      name: File name
+      description: The file's path on the printer, as the Filename sensor shows it.
+      required: true
+      example: "cube.gcode"
+      selector:
+        text:
+
+save_timelapse:
+  name: Save timelapse
+  description: >
+    Copy a timelapse video from the printer to Home Assistant's media folder
+    (My media → snapmaker_u1). Returns the saved file's path.
+  fields:
+    config_entry_id:
+      name: Config Entry
+      description: The config entry ID for the printer.
+      required: true
+      selector:
+        config_entry:
+          integration: snapmaker_u1
+    filename:
+      name: File name
+      description: The video to save. Leave empty for the newest one (the Last Timelapse sensor).
+      required: false
+      example: "timelapse_cube_20261214.mp4"
+      selector:
+        text:
