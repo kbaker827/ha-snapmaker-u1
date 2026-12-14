@@ -84,6 +84,8 @@ SERVICE_SET_BED_TEMPERATURE = "set_bed_temperature"
 SERVICE_SET_NOZZLE_TEMPERATURE = "set_nozzle_temperature"
 SERVICE_START_PRINT = "start_print"
 SERVICE_EXCLUDE_OBJECT = "exclude_object"
+SERVICE_MOVE_AXIS = "move_axis"
+SERVICE_EXTRUDE = "extrude"
 
 # Service schemas
 EXECUTE_GCODE_SCHEMA = vol.Schema(
@@ -124,6 +126,27 @@ EXCLUDE_OBJECT_SCHEMA = vol.Schema(
     }
 )
 
+MOVE_AXIS_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Required("axis"): vol.All(cv.string, vol.Upper, vol.In(["X", "Y", "Z"])),
+        vol.Required("distance"): vol.All(
+            vol.Coerce(float), vol.Range(min=-300, max=300), vol.NotIn([0.0])
+        ),
+    }
+)
+EXTRUDE_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Required("length"): vol.All(
+            vol.Coerce(float), vol.Range(min=-50, max=50), vol.NotIn([0.0])
+        ),
+        vol.Optional("speed", default=5): vol.All(
+            vol.Coerce(float), vol.Range(min=1, max=20)
+        ),
+    }
+)
+
 
 def _get_client(hass: HomeAssistant, call: ServiceCall):
     """Resolve the SnapmakerClient for a service call."""
@@ -137,6 +160,17 @@ def _get_client(hass: HomeAssistant, call: ServiceCall):
             "check that it exists and that the printer is on and reachable"
         )
     return coordinator.client
+
+
+def _get_idle_client(hass: HomeAssistant, call: ServiceCall):
+    """The printer's client, refusing manual moves while a print is running."""
+    client = _get_client(hass, call)
+    if client.data.print_stats.state in (STATE_PRINTING, STATE_PAUSED):
+        raise ServiceValidationError(
+            "A print is running: moving the toolhead or the filament now would "
+            "ruin it. Cancel or finish the print first."
+        )
+    return client
 
 
 async def _run_command(command: Awaitable[None]) -> None:
@@ -212,6 +246,19 @@ def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SERVICE_EXCLUDE_OBJECT, handle_exclude_object, EXCLUDE_OBJECT_SCHEMA
     )
+
+    async def handle_move_axis(call: ServiceCall) -> None:
+        client = _get_idle_client(hass, call)
+        await _run_command(client.move_axis(call.data["axis"], call.data["distance"]))
+
+    async def handle_extrude(call: ServiceCall) -> None:
+        client = _get_idle_client(hass, call)
+        await _run_command(client.extrude(call.data["length"], call.data["speed"]))
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_MOVE_AXIS, handle_move_axis, MOVE_AXIS_SCHEMA
+    )
+    hass.services.async_register(DOMAIN, SERVICE_EXTRUDE, handle_extrude, EXTRUDE_SCHEMA)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:

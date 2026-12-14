@@ -76,6 +76,8 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         self._last_layer: int | None = None
         self.maintenance = MaintenanceTracker(hass, entry.entry_id)
         self._unsub_maintenance_tick: Any = None
+        # Seconds between print snapshots (0 = off), set by its number entity
+        self.print_snapshot_interval = 0
 
     # ------------------------------------------------------------------
     # Setup / teardown

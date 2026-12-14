@@ -111,3 +111,77 @@ exclude_object:
       example: "PART_1.STL_ID_0_COPY_0"
       selector:
         text:
+
+move_axis:
+  name: Move axis
+  description: >
+    Jog the toolhead (X, Y) or the bed (Z) by a distance from where it is now.
+    The axis must be homed. Refused while a print is running or paused.
+  fields:
+    config_entry_id:
+      name: Config Entry
+      description: The config entry ID for the printer.
+      required: true
+      selector:
+        config_entry:
+          integration: snapmaker_u1
+    axis:
+      name: Axis
+      description: The axis to move.
+      required: true
+      example: "X"
+      selector:
+        select:
+          options:
+            - "X"
+            - "Y"
+            - "Z"
+    distance:
+      name: Distance
+      description: How far to move, in mm. Negative moves toward 0.
+      required: true
+      example: 10
+      selector:
+        number:
+          min: -300
+          max: 300
+          step: 0.1
+          unit_of_measurement: mm
+          mode: box
+
+extrude:
+  name: Extrude or retract filament
+  description: >
+    Push filament out of the active tool's nozzle, or pull it back with a
+    negative length. The nozzle must be hot. Refused while a print is running
+    or paused.
+  fields:
+    config_entry_id:
+      name: Config Entry
+      description: The config entry ID for the printer.
+      required: true
+      selector:
+        config_entry:
+          integration: snapmaker_u1
+    length:
+      name: Length
+      description: Filament to push out, in mm (up to 50). Negative retracts.
+      required: true
+      example: 10
+      selector:
+        number:
+          min: -50
+          max: 50
+          step: 0.1
+          unit_of_measurement: mm
+          mode: box
+    speed:
+      name: Speed
+      description: Feed speed in mm/s.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 20
+          step: 0.5
+          unit_of_measurement: mm/s
