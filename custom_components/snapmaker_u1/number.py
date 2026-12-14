@@ -30,6 +30,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import DOMAIN, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label, chamber_object_name
+from .pause_at_layer import PauseAtLayerNumber
 from .print_snapshot import PrintSnapshotIntervalNumber
 from .pysnapmaker.client import SnapmakerClient
 from .pysnapmaker.const import (
@@ -216,6 +217,7 @@ async def async_setup_entry(
     if coordinator.client and coordinator.client.has_object(CAVITY_FAN_OBJECT):
         entities.append(SnapmakerNumberEntity(coordinator, CAVITY_FAN_NUMBER))
     entities.append(PrintSnapshotIntervalNumber(coordinator))
+    entities.append(PauseAtLayerNumber(coordinator))
 
     # Per-extruder nozzle temperature setpoints
     extruder_count = max(

@@ -196,3 +196,99 @@ async def test_tiny_distances_are_not_written_in_exponent_notation(client):
     await client.move_axis("Z", 0.0004)
 
     assert "e" not in _scripts(client)[2].lower().split("f")[0][1:]
+
+
+# --- file management -----------------------------------------------------------
+
+
+class _Response:
+    def __init__(self, status=200, chunks=()):
+        self.status = status
+        self.content = MagicMock()
+
+        async def iter_chunked(_size):
+            for chunk in chunks:
+                yield chunk
+
+        self.content.iter_chunked = iter_chunked
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise RuntimeError(f"HTTP {self.status}")
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def _session(response):
+    session = MagicMock()
+    session.delete = MagicMock(return_value=response)
+    session.get = MagicMock(return_value=response)
+    return session
+
+
+async def test_delete_file_deletes_from_the_gcodes_root(client):
+    client._session = _session(_Response())
+
+    await client.delete_file("/old prints/cube.gcode")
+
+    url = client._session.delete.call_args.args[0]
+    assert url.endswith("/server/files/gcodes/old%20prints/cube.gcode")
+
+
+@pytest.mark.parametrize("name", ["", "../moonraker.conf", "a/../../b.gcode", "a//b.gcode"])
+async def test_delete_file_refuses_paths_outside_the_root(client, name):
+    client._session = _session(_Response())
+
+    with pytest.raises(ValueError):
+        await client.delete_file(name)
+    client._session.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["printing", "paused"])
+async def test_delete_file_refuses_the_file_being_printed(client, state):
+    client._session = _session(_Response())
+    client._data.print_stats.state = state
+    client._data.print_stats.filename = "cube.gcode"
+
+    with pytest.raises(ValueError, match="being printed"):
+        await client.delete_file("cube.gcode")
+    client._session.delete.assert_not_called()
+
+
+async def test_delete_file_reports_a_missing_file(client):
+    client._session = _session(_Response(status=404))
+
+    with pytest.raises(RuntimeError, match="404"):
+        await client.delete_file("gone.gcode")
+
+
+async def test_stream_timelapse_yields_the_video(client):
+    client._session = _session(_Response(chunks=[b"abc", b"def"]))
+
+    chunks = [c async for c in client.stream_timelapse("cube_2026.mp4")]
+
+    assert b"".join(chunks) == b"abcdef"
+    assert client._session.get.call_args.args[0].endswith(
+        "/server/files/timelapse/cube_2026.mp4"
+    )
+
+
+async def test_stream_timelapse_refuses_paths_outside_the_root(client):
+    client._session = _session(_Response())
+
+    with pytest.raises(ValueError):
+        [c async for c in client.stream_timelapse("../../etc/passwd")]
+
+
+async def test_odd_name_of_the_running_print_does_not_block_other_deletes(client):
+    client._session = _session(_Response())
+    client._data.print_stats.state = "printing"
+    client._data.print_stats.filename = "a//odd.gcode"
+
+    await client.delete_file("old.gcode")
+
+    client._session.delete.assert_called_once()

@@ -80,6 +80,8 @@ async def test_services_exist_before_any_printer_loads():
         "exclude_object",
         "move_axis",
         "extrude",
+        "delete_file",
+        "save_timelapse",
     }
 
 

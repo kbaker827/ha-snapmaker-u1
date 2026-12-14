@@ -35,12 +35,17 @@ from .pysnapmaker.const import (
     EVENT_FIRST_LAYER_COMPLETE,
     EVENT_FIRST_LAYER_STARTED,
     PRINT_STATE_EVENTS,
+    STATE_CANCELLED,
+    STATE_COMPLETE,
     STATE_ERROR,
     STATE_PRINTING,
 )
 from .pysnapmaker.models import SnapmakerPrinterData
 
 _LOGGER = logging.getLogger(__name__)
+
+# A print has ended in these states
+PRINT_END_STATES = frozenset({STATE_COMPLETE, STATE_CANCELLED, STATE_ERROR})
 
 # How often the usage counters are brought up to date while connected
 MAINTENANCE_TICK = timedelta(seconds=30)
@@ -59,6 +64,11 @@ def _rounded(value: Any) -> float | None:
 class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]):
     """Manages fetching Snapmaker U1 state, preferring WebSocket push updates."""
 
+    # Seconds between print snapshots (0 = off), set by its number entity
+    print_snapshot_interval: int = 0
+    # Layer at which to pause the print (0 = off), set by its number entity
+    pause_at_layer: int = 0
+
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         scan_interval = timedelta(
             seconds=entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
@@ -76,8 +86,8 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         self._last_layer: int | None = None
         self.maintenance = MaintenanceTracker(hass, entry.entry_id)
         self._unsub_maintenance_tick: Any = None
-        # Seconds between print snapshots (0 = off), set by its number entity
         self.print_snapshot_interval = 0
+        self.pause_at_layer = 0
 
     # ------------------------------------------------------------------
     # Setup / teardown
@@ -208,6 +218,12 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
             return
         self._last_print_state = new_state
 
+        if new_state in PRINT_END_STATES and self.pause_at_layer:
+            # A pause target this print never reached must not carry over to
+            # the next print. One set after the print ended is kept.
+            self.pause_at_layer = 0
+            self.async_update_listeners()
+
         event_name = PRINT_STATE_EVENTS.get(new_state)
         if event_name is None:
             return
@@ -226,10 +242,30 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         self._last_layer = layer
         if previous is None or data.print_stats.state != STATE_PRINTING:
             return
+        target = self.pause_at_layer
+        if target and previous < target <= layer:
+            self.hass.async_create_task(self._async_pause_at_layer(target))
         if previous < 1 <= layer:
             self._fire_event(EVENT_FIRST_LAYER_STARTED, data)
         if previous < 2 <= layer:
             self._fire_event(EVENT_FIRST_LAYER_COMPLETE, data)
+
+    async def _async_pause_at_layer(self, layer: int) -> None:
+        """Pause the print that just reached the chosen layer, then turn it off.
+
+        One pause per setting: the number goes back to 0 so the next print,
+        or resuming this one, doesn't pause again.
+        """
+        self.pause_at_layer = 0
+        self.async_update_listeners()
+        if self._client is None:
+            return
+        try:
+            await self._client.pause_print()
+        except Exception as exc:  # noqa: BLE001 - logged; nothing else to do
+            _LOGGER.error("Could not pause the print at layer %s: %s", layer, exc)
+            return
+        _LOGGER.info("Paused the print at layer %s, as asked", layer)
 
     def _fire_event(self, event_name: str, data: SnapmakerPrinterData) -> None:
         """Fire one of the integration's events for this printer."""

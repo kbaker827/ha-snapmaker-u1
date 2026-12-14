@@ -45,6 +45,14 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.27.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.27.0)
+
+- New **Pause at Layer** number: the print pauses when it reaches that layer
+  (for a colour swap or an insert), then the number goes back to 0.
+- New **Save timelapse** service copies a timelapse video to Home Assistant's
+  media folder, so it outlives the printer's small storage.
+- New **Delete file** service removes a G-code file from the printer.
+
 ### [1.26.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.26.0)
 
 Three features borrowed from the
@@ -318,6 +326,19 @@ camera_view: live
 - Use it for a print-progress notification without streaming the camera, or
   to see how a print looked when it ended.
 
+### Pause at layer
+- **Pause at Layer** (`number.<printer>_pause_at_layer`, under Configuration):
+  set a layer number and the print pauses when it reaches that layer. Use it
+  to swap filament or drop in a magnet or nut. Resume from the printer or with
+  the Resume button.
+- It pauses once, then goes back to 0 (off), so resuming doesn't pause again.
+  It also goes back to 0 when the print ends before reaching the layer, so it
+  never pauses the next print by surprise.
+  Set it before the print or during it; a layer the print has already passed
+  is refused. It is kept across Home Assistant restarts.
+- It needs a slicer that reports layers. The U1 profiles in Snapmaker Orca do;
+  the **Current Layer** sensor shows whether yours does.
+
 ### Services
 | Service | Description |
 |---|---|
@@ -327,6 +348,8 @@ camera_view: live
 | `snapmaker_u1.start_print` | Start a file that is already on the printer (refused while a print is running or paused) |
 | `snapmaker_u1.exclude_object` | Stop printing one labelled object of the running print ([details](#exclude-object)) |
 | `snapmaker_u1.move_axis` | Jog X or Y (toolhead) or Z (bed) by a distance in mm; the axis must be homed. Refused during a print |
+| `snapmaker_u1.delete_file` | Delete a G-code file from the printer (not the one being printed) |
+| `snapmaker_u1.save_timelapse` | Copy a timelapse video (the newest by default) to the media folder, under My media → snapmaker_u1. Returns the saved path |
 | `snapmaker_u1.extrude` | Push out (positive length) or pull back (negative) up to 50 mm of filament on the active tool, at 1–20 mm/s. The nozzle must be hot. Refused during a print |
 
 All services take the printer's `config_entry_id`. A service the printer can't
@@ -954,6 +977,17 @@ automation:
       - service: notify.mobile_app_your_phone
         data:
           message: "Timelapse ready: {{ state_attr('sensor.snapmaker_u1_last_timelapse', 'url') }}"
+```
+
+To keep a copy, call `snapmaker_u1.save_timelapse` in the same automation. It
+saves the newest video to the media folder (**Media → My media →
+snapmaker_u1**), where it outlives the printer's small storage and is included
+in Home Assistant's backups:
+
+```yaml
+      - service: snapmaker_u1.save_timelapse
+        data:
+          config_entry_id: <your printer's config entry ID>
 ```
 
 ### Remote screen
