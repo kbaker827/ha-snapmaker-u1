@@ -175,6 +175,7 @@
     },
     "binary_sensor": {
       "printer_ready": { "name": "Printer Ready" },
+      "all_homed": { "name": "All Axes Homed" },
       "is_printing": { "name": "Printing" },
       "is_paused": { "name": "Paused" },
       "has_error": { "name": "Error" },
@@ -192,6 +193,8 @@
       "home_y": { "name": "Home Y" },
       "home_z": { "name": "Home Z" },
       "restart_klipper": { "name": "Restart Klipper" },
+      "restart_moonraker": { "name": "Restart Moonraker" },
+      "preheat": { "name": "Preheat" },
       "top_cover_reset_filter": { "name": "Reset Top Cover Filter" }
     },
     "camera": {
@@ -216,6 +219,7 @@
     "select": {
       "print_file": { "name": "Print File" },
       "active_tool": { "name": "Active Tool" },
+      "bed_mesh_profile": { "name": "Bed Mesh Profile" },
       "top_cover_mode": {
         "name": "Top Cover Mode",
         "state": {
@@ -373,6 +377,42 @@
         "filename": {
           "name": "File name",
           "description": "The video to save. Leave empty for the newest one (the Last Timelapse sensor)."
+        }
+      }
+    },
+    "move_file": {
+      "name": "Move or rename file",
+      "description": "Move or rename a G-code file on the printer. A folder in the new name is created if needed. The file of the print that is running or paused can't be moved.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The config entry ID for the printer."
+        },
+        "filename": {
+          "name": "File name",
+          "description": "The file's path on the printer, as the Filename sensor shows it."
+        },
+        "new_filename": {
+          "name": "New file name",
+          "description": "The new path, for example a new name or a folder plus name."
+        }
+      }
+    },
+    "preheat": {
+      "name": "Preheat",
+      "description": "Heat the bed and every nozzle with filament in it. Each nozzle goes to the low end of its spool's range (from the RFID tag, or typical values for its material); the bed to the warmest any loaded filament wants. Refused while a print is running or paused.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The config entry ID for the printer."
+        },
+        "nozzle_temperature": {
+          "name": "Nozzle temperature",
+          "description": "Heat every loaded nozzle to this instead."
+        },
+        "bed_temperature": {
+          "name": "Bed temperature",
+          "description": "Heat the bed to this instead."
         }
       }
     }

@@ -721,6 +721,18 @@ PRINTER_BINARY_SENSORS: list[SnapmakerBinarySensorEntityDescription] = [
         value_fn=lambda self: self.coordinator.data.is_ready,
     ),
     SnapmakerBinarySensorEntityDescription(
+        key="all_homed",
+        translation_key="all_homed",
+        icon="mdi:home-import-outline",
+        value_fn=lambda self: all(
+            axis in self.coordinator.data.toolhead.homed_axes.lower() for axis in "xyz"
+        ),
+        available_fn=lambda self: self.coordinator.data.is_ready,
+        extra_attributes_fn=lambda self: {
+            "homed_axes": self.coordinator.data.toolhead.homed_axes
+        },
+    ),
+    SnapmakerBinarySensorEntityDescription(
         key="is_printing",
         translation_key="is_printing",
         icon="mdi:printer-3d-nozzle-alert",

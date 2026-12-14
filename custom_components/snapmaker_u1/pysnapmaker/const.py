@@ -26,6 +26,8 @@ ENDPOINT_HISTORY_TOTALS = "/server/history/totals"
 # Includes Snapmaker's "product_info" (firmware version, serial number)
 ENDPOINT_MACHINE_SYSTEM_INFO = "/machine/system_info"
 ENDPOINT_MACHINE_REBOOT = "/machine/reboot"
+ENDPOINT_SERVER_RESTART = "/server/restart"
+ENDPOINT_FILES_MOVE = "/server/files/move"
 # Lists a file root; its reply includes the storage space (disk_usage)
 ENDPOINT_FILES_DIRECTORY = "/server/files/directory"
 # Snapmaker's Moonraker: free / total space in MiB (POST)

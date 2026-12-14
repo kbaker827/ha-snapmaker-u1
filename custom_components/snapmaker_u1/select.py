@@ -7,6 +7,7 @@ Provides:
   - PopStatusLightModeSelect – BIQU PopStatus Simple / Advanced light mode
   - PopKnomiSettingSelect – BIQU PopKnomi progress / error / screen-off settings
   - ExcludeObjectSelect – skip one labelled object of the running print
+  - BedMeshProfileSelect – load a saved bed mesh profile
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import TOP_COVER_MODES
 from .firmware_controls import FirmwareSelect, firmware_select_descriptions
 from .popstatus_entity import PopStatusEntity, get_popstatus
+from .pysnapmaker.extras_status import BED_MESH_OBJECT
 from .pysnapmaker.popstatus import (
     POPKNOMI_ERROR_DISPLAY,
     POPKNOMI_PRINT_PROGRESS,
@@ -85,6 +87,9 @@ async def async_setup_entry(
 
     if coordinator.client and coordinator.client.has_exclude_object:
         entities.append(ExcludeObjectSelect(coordinator))
+
+    if coordinator.client and coordinator.client.has_object(BED_MESH_OBJECT):
+        entities.append(BedMeshProfileSelect(coordinator))
 
     async_add_entities(entities)
 
@@ -350,3 +355,53 @@ class ExcludeObjectSelect(SnapmakerBaseEntity, SelectEntity):
             await client.exclude_object(option)
         except ValueError as exc:
             raise ServiceValidationError(str(exc)) from exc
+
+
+class BedMeshProfileSelect(SnapmakerBaseEntity, SelectEntity):
+    """The bed mesh in use, and a way to load another saved profile.
+
+    Loading a mesh during a print would change the first layer under way, so
+    it is only possible while no print is running.
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "bed_mesh_profile"
+    _attr_icon = "mdi:grid"
+
+    def __init__(self, coordinator: SnapmakerDataUpdateCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{unique_id_prefix(coordinator.entry)}bed_mesh_profile"
+
+    @property
+    def options(self) -> list[str]:
+        mesh = self.coordinator.data.bed_mesh if self.coordinator.data else None
+        return list(mesh.profiles) if mesh else []
+
+    @property
+    def current_option(self) -> str | None:
+        mesh = self.coordinator.data.bed_mesh if self.coordinator.data else None
+        if mesh and mesh.profile in mesh.profiles:
+            return mesh.profile
+        return None
+
+    @property
+    def available(self) -> bool:
+        data = self.coordinator.data
+        return bool(
+            super().available
+            and data
+            and data.is_ready
+            and not (data.is_printing or data.is_paused)
+            and self.options
+        )
+
+    async def async_select_option(self, option: str) -> None:
+        client = self.coordinator.client
+        if client is None:
+            raise HomeAssistantError("Snapmaker U1 is not connected")
+        try:
+            await client.load_bed_mesh(option)
+        except ValueError as exc:
+            raise ServiceValidationError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - reported to the caller
+            raise HomeAssistantError(f"Could not load bed mesh {option}: {exc}") from exc

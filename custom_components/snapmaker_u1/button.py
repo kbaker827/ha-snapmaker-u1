@@ -115,6 +115,26 @@ BUTTON_DESCRIPTIONS: list[SnapmakerButtonEntityDescription] = [
         available_fn=lambda coordinator: not coordinator.data.is_ready
         or not _print_running(coordinator),
     ),
+    SnapmakerButtonEntityDescription(
+        key="restart_moonraker",
+        translation_key="restart_moonraker",
+        icon="mdi:server-network",
+        entity_category=EntityCategory.CONFIG,
+        press_fn=lambda client: client.restart_moonraker(),
+        # Klipper keeps printing, but the print loses its history entry and
+        # Home Assistant its connection for a while: not mid-print. Always
+        # available once Klipper is down, as the print state can still read
+        # "printing" after a shutdown mid-print.
+        available_fn=lambda coordinator: not coordinator.data.is_ready
+        or not _print_running(coordinator),
+    ),
+    SnapmakerButtonEntityDescription(
+        key="preheat",
+        translation_key="preheat",
+        icon="mdi:fire",
+        press_fn=lambda client: client.preheat(),
+        available_fn=_idle,
+    ),
 ]
 
 

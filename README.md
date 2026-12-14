@@ -45,6 +45,14 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.28.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.28.0)
+
+- New **Preheat** button and service: heats the bed and every nozzle with
+  filament in it, to temperatures from each spool's RFID tag or its material.
+- New **All Axes Homed** binary sensor.
+- New **Bed Mesh Profile** select to load a saved mesh.
+- New **Restart Moonraker** button and **Move or rename file** service.
+
 ### [1.27.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.27.0)
 
 - New **Pause at Layer** number: the print pauses when it reaches that layer
@@ -204,6 +212,7 @@ No Snapmaker account or cloud connection is required. The integration does
 |---|---|
 | Online | On while Home Assistant can reach the printer. Unlike the other entities it stays available when the printer is off, so automations can trigger on it going offline or coming back (diagnostic) |
 | Printer Ready | On when Klipper reports `ready` |
+| All Axes Homed | On when X, Y and Z are all homed (`homed_axes` attribute lists which are) |
 | Printing | On while a print is running |
 | Paused | On while a print is paused |
 | Error | On when a Klipper/print error is active (message in attributes) |
@@ -221,6 +230,8 @@ No Snapmaker account or cloud connection is required. The integration does
 | Home All Axes | `G28` (not during a print) |
 | Home X / Y / Z | Home a single axis (not during a print) |
 | Restart Klipper | Restarts the Klipper process. Not during a running print, but always available when Klipper isn't ready (an error or shutdown, even one that happened mid-print) |
+| Restart Moonraker | Restarts the printer's API server; Home Assistant reconnects by itself (not during a print) |
+| Preheat | Heats the bed and every nozzle with filament in it ([details](#preheat)) (not during a print) |
 | Reboot Printer | Reboots the printer's computer (not during a print, firmware upgrade, calibration or filament load) |
 | Resume Interrupted Print / Rescan T0–T3 Spool | Power-loss recovery and reading a spool's RFID tag again ([details](#snapmaker-firmware-features)) |
 | Reset Top Cover Filter | Resets the filter counter after fitting a new filter (Top Cover only) |
@@ -240,6 +251,7 @@ No Snapmaker account or cloud connection is required. The integration does
 | Panda Breath Drying Temperature / Drying Time | Settings for the next filament drying cycle ([details](#filament-drying-panda-breath)) |
 | Print File | Pick a file from the printer and start printing it ([details](#starting-a-print)) |
 | Active Tool | Switch between T0–T3 (not while a print is running or paused) |
+| Bed Mesh Profile | Shows the saved mesh in use and loads another one (`BED_MESH_PROFILE LOAD=`). Not during a print; only when meshes are saved |
 | Print preferences / AI detection | Bed levelling, flow calibration, timelapse, auto refill, tangle detection and the camera's AI checks ([details](#snapmaker-firmware-features)) |
 | Work Light | The cavity light (reads its real state from the printer) |
 | Exclude Object / Active Spool / Timelapse | Skip an object mid-print, the active Spoolman spool, and timelapse recording, if available ([details](#extended-firmware-extras)) |
@@ -326,6 +338,21 @@ camera_view: live
 - Use it for a print-progress notification without streaming the camera, or
   to see how a print looked when it ended.
 
+### Preheat
+The **Preheat** button heats the printer for the filament that is loaded:
+
+- Each nozzle with filament in it goes to the low end of that spool's range:
+  from the RFID tag of a Snapmaker spool, otherwise typical values for the
+  material picked on the touchscreen (PLA 200 °C, PETG 235 °C, ABS/ASA
+  250 °C, TPU 220 °C, PA 260 °C, PC 270 °C; unknown materials use PLA's).
+- The bed goes to the warmest any loaded filament wants (PLA 60 °C, PETG
+  70 °C, ABS/ASA/PC 100 °C, ...).
+- Nozzles without filament stay cold, and no tool change happens.
+
+The `snapmaker_u1.preheat` service does the same, and takes
+`nozzle_temperature` and `bed_temperature` to override either. Both are
+refused while a print runs or is paused.
+
 ### Pause at layer
 - **Pause at Layer** (`number.<printer>_pause_at_layer`, under Configuration):
   set a layer number and the print pauses when it reaches that layer. Use it
@@ -348,6 +375,8 @@ camera_view: live
 | `snapmaker_u1.start_print` | Start a file that is already on the printer (refused while a print is running or paused) |
 | `snapmaker_u1.exclude_object` | Stop printing one labelled object of the running print ([details](#exclude-object)) |
 | `snapmaker_u1.move_axis` | Jog X or Y (toolhead) or Z (bed) by a distance in mm; the axis must be homed. Refused during a print |
+| `snapmaker_u1.preheat` | Heat the bed and loaded nozzles for their filament, optionally to given temperatures ([details](#preheat)) |
+| `snapmaker_u1.move_file` | Move or rename a G-code file on the printer (not the one being printed) |
 | `snapmaker_u1.delete_file` | Delete a G-code file from the printer (not the one being printed) |
 | `snapmaker_u1.save_timelapse` | Copy a timelapse video (the newest by default) to the media folder, under My media → snapmaker_u1. Returns the saved path |
 | `snapmaker_u1.extrude` | Push out (positive length) or pull back (negative) up to 50 mm of filament on the active tool, at 1–20 mm/s. The nozzle must be hot. Refused during a print |

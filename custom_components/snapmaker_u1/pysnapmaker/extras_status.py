@@ -21,7 +21,7 @@ from typing import Any, Optional
 from .models import BedMesh, CloudDownload, HostStats, SnapmakerPrinterData
 
 BED_MESH_OBJECT = "bed_mesh"
-BED_MESH_FIELDS = ("profile_name", "mesh_matrix")
+BED_MESH_FIELDS = ("profile_name", "mesh_matrix", "profiles")
 TIMELAPSE_OBJECT = "timelapse"
 TANGLE_DETECT_PREFIX = "filament_entangle_detect "
 TANGLE_FACTOR_MIN = 0.5
@@ -47,6 +47,9 @@ def update_bed_mesh(data: SnapmakerPrinterData, st: dict[str, Any]) -> None:
         mesh.profile = st["profile_name"] or None
     if "mesh_matrix" in st:
         mesh.range, mesh.points = _mesh_range(st["mesh_matrix"])
+    if "profiles" in st:
+        profiles = st["profiles"]
+        mesh.profiles = sorted(str(p) for p in profiles) if isinstance(profiles, dict) else []
     data.bed_mesh = mesh
 
 

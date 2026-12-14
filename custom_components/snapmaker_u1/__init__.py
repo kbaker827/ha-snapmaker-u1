@@ -95,6 +95,8 @@ SERVICE_MOVE_AXIS = "move_axis"
 SERVICE_EXTRUDE = "extrude"
 SERVICE_DELETE_FILE = "delete_file"
 SERVICE_SAVE_TIMELAPSE = "save_timelapse"
+SERVICE_MOVE_FILE = "move_file"
+SERVICE_PREHEAT = "preheat"
 
 # Service schemas
 EXECUTE_GCODE_SCHEMA = vol.Schema(
@@ -165,6 +167,24 @@ SAVE_TIMELAPSE_SCHEMA = vol.Schema(
     {
         vol.Required("config_entry_id"): cv.string,
         vol.Optional("filename"): cv.string,
+    }
+)
+MOVE_FILE_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Required("filename"): cv.string,
+        vol.Required("new_filename"): cv.string,
+    }
+)
+PREHEAT_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Optional("nozzle_temperature"): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=300)
+        ),
+        vol.Optional("bed_temperature"): vol.All(
+            vol.Coerce(int), vol.Range(min=0, max=120)
+        ),
     }
 )
 
@@ -308,6 +328,31 @@ def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SERVICE_DELETE_FILE, handle_delete_file, DELETE_FILE_SCHEMA
     )
+
+    async def handle_move_file(call: ServiceCall) -> None:
+        client = _get_client(hass, call)
+        await _run_command(
+            client.move_file(call.data["filename"], call.data["new_filename"])
+        )
+
+    async def handle_preheat(call: ServiceCall) -> None:
+        client = _get_client(hass, call)
+        if client.data.print_stats.state in (STATE_PRINTING, STATE_PAUSED):
+            raise ServiceValidationError(
+                "A print is running: preheating would change its temperatures"
+            )
+        if not client.data.is_ready:
+            raise ServiceValidationError(
+                "Klipper isn't ready: restart it or clear the error, then preheat"
+            )
+        await _run_command(
+            client.preheat(
+                call.data.get("nozzle_temperature"), call.data.get("bed_temperature")
+            )
+        )
+
+    hass.services.async_register(DOMAIN, SERVICE_MOVE_FILE, handle_move_file, MOVE_FILE_SCHEMA)
+    hass.services.async_register(DOMAIN, SERVICE_PREHEAT, handle_preheat, PREHEAT_SCHEMA)
     hass.services.async_register(
         DOMAIN,
         SERVICE_SAVE_TIMELAPSE,

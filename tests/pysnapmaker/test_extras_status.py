@@ -124,7 +124,7 @@ async def test_new_objects_are_subscribed(client):
     await _discover(client, ["bed_mesh", "timelapse", "filament_entangle_detect e1_filament", "extruder"])
 
     fields = client._object_fields()
-    assert fields["bed_mesh"] == ["profile_name", "mesh_matrix"]
+    assert fields["bed_mesh"] == ["profile_name", "mesh_matrix", "profiles"]
     assert fields["timelapse"] is None
     assert "filament_entangle_detect e1_filament" in fields
     assert client.has_tangle_sensor(1)
