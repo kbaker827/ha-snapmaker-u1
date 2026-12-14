@@ -70,7 +70,9 @@ from .const import (
 from .const import (
     ENDPOINT_FILES_DIRECTORY,
     ENDPOINT_HISTORY_LIST,
+    ENDPOINT_FILES_MOVE,
     ENDPOINT_MACHINE_REBOOT,
+    ENDPOINT_SERVER_RESTART,
     WS_NOTIFY_PROC_STAT_UPDATE,
     WS_NOTIFY_FILE_PULL_PROGRESS,
     ENDPOINT_USERDATA_SPACE,
@@ -78,6 +80,7 @@ from .const import (
 from .firmware import FirmwareUpdateInfo, parse_upgrade_check
 from . import snapmaker_status as sm
 from . import extras_status as ex
+from .preheat import plan_preheat
 from .thumbnails import pick_thumbnail
 from .models import (
     ChamberDeviceData,
@@ -1930,10 +1933,7 @@ class SnapmakerClient:
         Refuses the file of the print that is running or paused.
         """
         path = _printer_file_path(filename)
-        stats = self._data.print_stats
-        printing = (stats.filename or "").replace("\\", "/").lstrip("/")
-        if stats.state in (STATE_PRINTING, STATE_PAUSED) and printing == path:
-            raise ValueError(f"{path} is being printed: cancel the print first")
+        self._refuse_printing_file(path)
         async with self._session.delete(
             f"{self.base_url}{ENDPOINT_FILES_GCODES}{quote(path)}",
             headers=self.headers,
@@ -2228,6 +2228,62 @@ class SnapmakerClient:
         except (aiohttp.ServerDisconnectedError, aiohttp.ClientConnectionError) as exc:
             # Moonraker may go down before it answers: the reboot is under way
             _LOGGER.debug("Connection closed while rebooting the printer: %s", exc)
+
+    async def restart_moonraker(self) -> None:
+        """Restart Moonraker, the printer's API server; the client reconnects."""
+        try:
+            await self._post(ENDPOINT_SERVER_RESTART)
+        except (aiohttp.ServerDisconnectedError, aiohttp.ClientConnectionError) as exc:
+            # Moonraker may go down before it answers: the restart is under way
+            _LOGGER.debug("Connection closed while restarting Moonraker: %s", exc)
+
+    async def move_file(self, source: str, destination: str) -> None:
+        """Move or rename a G-code file on the printer.
+
+        Both paths are inside the gcodes folder; a missing folder in the
+        destination is created by Moonraker. Refuses the file being printed.
+        """
+        src = _printer_file_path(source)
+        dest = _printer_file_path(destination)
+        if src == dest:
+            raise ValueError("The new name is the same as the old one")
+        self._refuse_printing_file(src)
+        await self._post(
+            ENDPOINT_FILES_MOVE, {"source": f"gcodes/{src}", "dest": f"gcodes/{dest}"}
+        )
+
+    async def load_bed_mesh(self, profile: str) -> None:
+        """Load a saved bed mesh profile (BED_MESH_PROFILE LOAD=...)."""
+        mesh = self._data.bed_mesh
+        known = mesh.profiles if mesh else []
+        if profile not in known:
+            raise ValueError(
+                f"No saved bed mesh called {profile!r}; saved: {', '.join(known) or 'none'}"
+            )
+        if any(ch.isspace() or ch in "\"'=;#" for ch in profile):
+            raise ValueError(f"Can't load a bed mesh named {profile!r} from Home Assistant")
+        await self.execute_gcode(f"BED_MESH_PROFILE LOAD={profile}")
+
+    async def preheat(self, nozzle: int | None = None, bed: int | None = None) -> None:
+        """Heat the bed and every nozzle with filament in it.
+
+        Temperatures come from each spool (its RFID tag, or its material);
+        ``nozzle`` and ``bed`` override them. Addresses each heater directly,
+        so no tool change happens.
+        """
+        plan = plan_preheat(self._data, nozzle, bed)
+        lines = [f"M140 S{plan.bed}"] + [
+            f"SET_HEATER_TEMPERATURE HEATER={'extruder' if i == 0 else f'extruder{i}'} "
+            f"TARGET={temp}"
+            for i, temp in plan.nozzles.items()
+        ]
+        await self.execute_gcode("\n".join(lines))
+
+    def _refuse_printing_file(self, path: str) -> None:
+        stats = self._data.print_stats
+        printing = (stats.filename or "").replace("\\", "/").lstrip("/")
+        if stats.state in (STATE_PRINTING, STATE_PAUSED) and printing == path:
+            raise ValueError(f"{path} is being printed: cancel the print first")
 
     async def set_active_tool(self, tool_index: int) -> None:
         """Switch the active extruder tool (T0–T3)."""

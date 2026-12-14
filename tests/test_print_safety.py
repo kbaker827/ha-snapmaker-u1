@@ -82,6 +82,8 @@ async def test_services_exist_before_any_printer_loads():
         "extrude",
         "delete_file",
         "save_timelapse",
+        "move_file",
+        "preheat",
     }
 
 

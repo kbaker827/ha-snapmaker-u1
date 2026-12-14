@@ -323,6 +323,8 @@ class BedMesh:
     profile: Optional[str] = None
     range: Optional[float] = None  # mm, highest minus lowest point
     points: int = 0
+    # Names of the saved profiles
+    profiles: list[str] = field(default_factory=list)
 
 
 @dataclass
