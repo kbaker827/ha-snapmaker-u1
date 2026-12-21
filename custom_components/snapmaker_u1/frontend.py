@@ -15,6 +15,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import frontend, websocket_api
+from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
@@ -45,14 +46,9 @@ async def async_register_frontend(hass: HomeAssistant) -> None:
     )
     version = manifest.get("version", "0")
 
-    try:
-        from homeassistant.components.http import StaticPathConfig
-
-        await hass.http.async_register_static_paths(
-            [StaticPathConfig(CARD_URL_BASE, str(www), False)]
-        )
-    except ImportError:  # Home Assistant < 2024.6
-        hass.http.register_static_path(CARD_URL_BASE, str(www), False)
+    await hass.http.async_register_static_paths(
+        [StaticPathConfig(CARD_URL_BASE, str(www), False)]
+    )
 
     websocket_api.async_register_command(hass, ws_entities)
 
@@ -71,8 +67,6 @@ def _lovelace_resources(hass: HomeAssistant) -> Any | None:
     if data is None:
         return None
     resources = getattr(data, "resources", None)
-    if resources is None and isinstance(data, dict):  # Home Assistant < 2025.2
-        resources = data.get("resources")
     if resources is None or not hasattr(resources, "async_create_item"):
         return None
     return resources

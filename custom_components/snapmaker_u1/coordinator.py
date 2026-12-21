@@ -31,7 +31,6 @@ from .const import (
     pause_failed_issue_id,
     printer_device_identifier,
 )
-from .helpers import schedule_entry_reload
 from .pysnapmaker.client import SnapmakerAuthError, SnapmakerClient
 from .maintenance import MaintenanceTracker
 from .pysnapmaker.const import (
@@ -163,7 +162,7 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
 
     def _schedule_reload(self) -> None:
         """Reload the entry so entities match the printer's objects."""
-        schedule_entry_reload(self.hass, self.entry.entry_id)
+        self.hass.config_entries.async_schedule_reload(self.entry.entry_id)
 
     @callback
     def _on_ws_disconnected(self) -> None:
@@ -179,9 +178,7 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
             self._unsub_maintenance_tick()
             self._unsub_maintenance_tick = None
         await self.maintenance.async_save_now()
-        parent_shutdown = getattr(super(), "async_shutdown", None)
-        if parent_shutdown is not None:  # Home Assistant 2024.2+
-            await parent_shutdown()
+        await super().async_shutdown()
 
     # ------------------------------------------------------------------
     # Push / poll updates

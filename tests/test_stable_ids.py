@@ -33,6 +33,7 @@ from custom_components.snapmaker_u1.pysnapmaker.client import CONNECTION_OK
 
 HOST = "192.0.2.10"
 CHECK = "custom_components.snapmaker_u1.config_flow.SnapmakerClient.async_check_connection"
+READ_SERIAL = "custom_components.snapmaker_u1.config_flow.SnapmakerClient.async_read_serial"
 
 
 def _entry(minor_version=1, **data):
@@ -259,7 +260,10 @@ def flow():
     flow.context = {"source": "reconfigure", "entry_id": entry.entry_id}
     flow.handler = DOMAIN
     flow.flow_id = "flow1"
-    return flow, entry
+    # A printer that reports no serial: the address-based ID still applies
+    # (serial-keyed reconfigure is in test_serial_unique_id_and_repairs.py).
+    with patch(READ_SERIAL, AsyncMock(return_value=None)):
+        yield flow, entry
 
 
 async def test_reconfigure_new_address_keeps_entry_ids_in_step(flow):

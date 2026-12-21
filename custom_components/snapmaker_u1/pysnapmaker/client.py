@@ -2441,17 +2441,22 @@ class SnapmakerClient:
         host: str,
         port: int = 80,
         session: aiohttp.ClientSession | None = None,
+        api_key: str | None = None,
     ) -> str | None:
-        """The serial number a printer reports, asked without an API key.
+        """The serial number a printer reports. None when it can't be read.
 
-        Used before following a printer to a new address: nothing secret is
-        sent to the new address. None when it can't be read.
+        Without an API key (the default) nothing secret is sent: that is how
+        a printer announced at a new address is checked before following it.
+        The config flow passes the key it just verified, to identify the
+        printer it is adding.
         """
         base = printer_url(host, port)
+        headers = {"X-Api-Key": api_key} if api_key else {}
         try:
             async with cls._session_for(session) as http:
                 async with http.get(
                     f"{base}{ENDPOINT_MACHINE_SYSTEM_INFO}",
+                    headers=headers,
                     timeout=aiohttp.ClientTimeout(total=8),
                 ) as resp:
                     if resp.status != 200:

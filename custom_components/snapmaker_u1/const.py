@@ -31,17 +31,14 @@ DEFAULT_TEMPERATURE_UNIT = TEMP_UNIT_CELSIUS
 
 # Config entry layout version (see async_migrate_entry in __init__.py):
 # 1.2 keys printer entity unique IDs and the device on the entry ID instead of
-# the host; 1.3 drops the space from runout sensor unique IDs.
+# the host; 1.3 drops the space from runout sensor unique IDs; 1.4 keys the
+# printer's config entry on its serial number instead of host and port.
 CONFIG_ENTRY_VERSION = 1
-CONFIG_ENTRY_MINOR_VERSION = 3
+CONFIG_ENTRY_MINOR_VERSION = 4
 
 DEFAULT_PORT = 80
 DEFAULT_REFRESH_INTERVAL = 0  # seconds
 DEFAULT_SCAN_INTERVAL = 30  # seconds
-
-# How long (seconds) to wait for the first coordinator refresh
-COORDINATOR_TIMEOUT = 30
-
 
 def is_popstatus_entry(entry) -> bool:
     """True for a PopStatus config entry (False for a printer)."""
@@ -75,3 +72,8 @@ def printer_device_identifier(entry) -> tuple[str, str]:
 def pause_failed_issue_id(entry) -> str:
     """Repair issue raised when Pause at Layer could not pause the print."""
     return f"pause_at_layer_failed_{entry.entry_id}"
+
+
+def printer_moved_issue_id(entry) -> str:
+    """Repair issue: the printer was announced at a new address, not followed."""
+    return f"printer_moved_{entry.entry_id}"

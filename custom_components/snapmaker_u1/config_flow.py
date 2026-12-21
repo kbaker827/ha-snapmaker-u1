@@ -10,9 +10,9 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant import config_entries
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import SOURCE_IGNORE, ConfigEntry, ConfigFlowResult
 from homeassistant.core import callback
-from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     SelectSelector,
@@ -43,8 +43,8 @@ from .const import (
     TEMP_UNIT_FAHRENHEIT,
     TEMP_UNIT_SYSTEM,
     is_accessory_entry,
+    printer_moved_issue_id,
 )
-from .helpers import schedule_entry_reload
 from .pysnapmaker.client import (
     CONNECTION_INVALID_AUTH,
     CONNECTION_OK,
@@ -130,8 +130,22 @@ def _connection_error(result: str) -> str:
 
 
 def _printer_unique_id(host: str, port: int) -> str:
-    """Config entry unique ID of a printer, used to spot duplicates."""
+    """Unique ID of a printer whose serial number isn't known.
+
+    Printers are keyed on their serial number (see _serial_unique_id). This
+    address-based ID is only a fallback, for a printer that doesn't report a
+    serial, and the ID every entry had before 1.29.
+    """
     return f"snapmaker_u1_{host}_{port}"
+
+
+def _serial_unique_id(serial: str) -> str:
+    """Config entry unique ID of a printer: its serial number.
+
+    The same printer added by hostname and by IP is still one printer, and a
+    dismissed discovery stays dismissed when DHCP hands out a new address.
+    """
+    return serial.strip().upper()
 
 
 class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -154,7 +168,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Ask what to add: a printer or one of BIQU's accessories."""
         return self.async_show_menu(
             step_id="user", menu_options=["printer", "popstatus", "popknomi"]
@@ -162,19 +176,19 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_popstatus(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Add a BIQU PopStatus light bar."""
         return await self._async_step_accessory(ENTRY_TYPE_POPSTATUS, user_input)
 
     async def async_step_popknomi(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Add a BIQU PopKnomi status display."""
         return await self._async_step_accessory(ENTRY_TYPE_POPKNOMI, user_input)
 
     async def _async_step_accessory(
         self, kind: str, user_input: dict[str, Any] | None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
             host, _port = normalize_address(user_input[CONF_HOST], DEFAULT_PORT)
@@ -223,7 +237,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
         return vol.Schema(fields)
 
-    async def async_step_zeroconf(self, discovery_info: Any) -> FlowResult:
+    async def async_step_zeroconf(self, discovery_info: Any) -> ConfigFlowResult:
         """A U1 announced itself on the network (_snapmaker._tcp)."""
         props = discovery_info.properties
         if not str(props.get("machine_type", "")).lower().startswith(_U1_MACHINE_TYPE):
@@ -243,12 +257,29 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if entry.data.get(CONF_HOST) == host:
                 if serial and not entry.data.get(CONF_SERIAL):
                     # Learn the serial so a later address change is followed.
-                    self.hass.config_entries.async_update_entry(
-                        entry, data={**entry.data, CONF_SERIAL: serial}
-                    )
+                    changes: dict[str, Any] = {
+                        "data": {**entry.data, CONF_SERIAL: serial}
+                    }
+                    if self._serial_id_is_free(serial, entry):
+                        changes["unique_id"] = _serial_unique_id(serial)
+                    self.hass.config_entries.async_update_entry(entry, **changes)
                 return self.async_abort(reason="already_configured")
 
-        await self.async_set_unique_id(_printer_unique_id(host, DEFAULT_PORT))
+        legacy_id = _printer_unique_id(host, DEFAULT_PORT)
+        if serial:
+            for entry in self._async_current_entries(include_ignore=True):
+                if entry.source == SOURCE_IGNORE and entry.unique_id == legacy_id:
+                    # Dismissed before 1.29, when discoveries were keyed on the
+                    # address: key it on the serial so it stays dismissed
+                    # when the printer gets a new address.
+                    if self._serial_id_is_free(serial, entry):
+                        self.hass.config_entries.async_update_entry(
+                            entry, unique_id=_serial_unique_id(serial)
+                        )
+                    return self.async_abort(reason="already_configured")
+        await self.async_set_unique_id(
+            _serial_unique_id(serial) if serial else legacy_id
+        )
         self._abort_if_unique_id_configured()
         name = str(props.get("device_name") or "") or "Snapmaker U1"
         self._discovered = {CONF_HOST: host, CONF_SERIAL: serial, "name": name}
@@ -270,12 +301,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if current == host or not _is_ip_address(current):
             return False
         if entry.data.get(CONF_API_KEY):
-            _LOGGER.info(
-                "Snapmaker U1 %s was announced at %s; it has an API key, so it "
-                "isn't moved automatically. Reconfigure it to use the new address",
-                entry.title,
-                host,
-            )
+            self._async_report_printer_moved(entry, host)
             return False
         port = entry.data.get(CONF_PORT, DEFAULT_PORT)
         reported = await SnapmakerClient.async_read_serial(
@@ -292,11 +318,53 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return True
 
     @callback
-    def _async_follow_new_address(self, entry: ConfigEntry, host: str) -> FlowResult:
+    def _async_report_printer_moved(self, entry: ConfigEntry, host: str) -> None:
+        """Raise a repair issue: the printer moved, but has an API key.
+
+        Following it automatically would send the key to whoever announced
+        the serial number, so the user confirms the move in the repair flow
+        (repairs.py), which checks the printer at the new address first.
+        """
+        _LOGGER.info(
+            "Snapmaker U1 %s was announced at %s; it has an API key, so it "
+            "isn't moved automatically. Confirm the move under Repairs, or "
+            "reconfigure it",
+            entry.title,
+            host,
+        )
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            printer_moved_issue_id(entry),
+            is_fixable=True,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="printer_moved",
+            translation_placeholders={
+                "printer": entry.title,
+                "old_host": str(entry.data.get(CONF_HOST, "")),
+                "new_host": host,
+            },
+            data={"entry_id": entry.entry_id, "host": host},
+        )
+
+    def _serial_id_is_free(self, serial: str, entry: ConfigEntry | None = None) -> bool:
+        """True unless another entry is already keyed on this serial number."""
+        unique_id = _serial_unique_id(serial)
+        return not any(
+            e.unique_id == unique_id
+            and (entry is None or e.entry_id != entry.entry_id)
+            for e in self.hass.config_entries.async_entries(DOMAIN)
+        )
+
+    @callback
+    def _async_follow_new_address(self, entry: ConfigEntry, host: str) -> ConfigFlowResult:
         port = entry.data.get(CONF_PORT, DEFAULT_PORT)
-        unique_id = _printer_unique_id(host, port)
+        serial = entry.data.get(CONF_SERIAL)
+        # Followed only on a matching serial number, so key the entry on it
+        unique_id = _serial_unique_id(serial) if serial else _printer_unique_id(host, port)
         changes: dict[str, Any] = {"data": {**entry.data, CONF_HOST: host}}
-        if not any(
+        if entry.unique_id != unique_id and not any(
             e.unique_id == unique_id and e.entry_id != entry.entry_id
             for e in self.hass.config_entries.async_entries(DOMAIN)
         ):
@@ -310,7 +378,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_zeroconf_confirm(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Confirm adding a discovered printer (and ask for a key if it needs one)."""
         errors: dict[str, str] = {}
         host = self._discovered[CONF_HOST]
@@ -335,7 +403,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_printer(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Add a printer – enter its IP / port / API key."""
         errors: dict[str, str] = {}
 
@@ -344,23 +412,36 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 user_input[CONF_HOST], user_input.get(CONF_PORT, DEFAULT_PORT)
             )
             api_key = user_input.get(CONF_API_KEY, "").strip() or None
+            # A printer already set up at this address
+            self._async_abort_entries_match({CONF_HOST: host, CONF_PORT: port})
 
             # Test connectivity before saving
+            session = async_get_clientsession(self.hass)
             result = await SnapmakerClient.async_check_connection(
-                host, port, api_key, session=async_get_clientsession(self.hass)
+                host, port, api_key, session=session
             )
             if result == CONNECTION_OK:
-                await self.async_set_unique_id(_printer_unique_id(host, port))
-                self._abort_if_unique_id_configured()
-
-                return self.async_create_entry(
-                    title=f"Snapmaker U1 ({host})",
-                    data={
-                        CONF_HOST: host,
-                        CONF_PORT: port,
-                        CONF_API_KEY: api_key,
-                    },
+                # Keyed on the serial: the same printer by hostname and by IP
+                # is still one printer. The address is only a fallback.
+                serial = await SnapmakerClient.async_read_serial(
+                    host, port, session=session, api_key=api_key
                 )
+                data: dict[str, Any] = {
+                    CONF_HOST: host,
+                    CONF_PORT: port,
+                    CONF_API_KEY: api_key,
+                }
+                if serial:
+                    await self.async_set_unique_id(_serial_unique_id(serial))
+                    self._abort_if_unique_id_configured()
+                    # An entry that knows the serial but isn't keyed on it yet
+                    self._async_abort_entries_match({CONF_SERIAL: serial})
+                    data[CONF_SERIAL] = serial
+                else:
+                    await self.async_set_unique_id(_printer_unique_id(host, port))
+                    self._abort_if_unique_id_configured()
+
+                return self.async_create_entry(title=f"Snapmaker U1 ({host})", data=data)
             errors["base"] = _connection_error(result)
 
         return self.async_show_form(
@@ -371,7 +452,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Handle reconfiguration of an existing entry."""
         errors: dict[str, str] = {}
         entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
@@ -384,36 +465,62 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             api_key = user_input.get(CONF_API_KEY, "").strip() or None
 
-            unique_id = _printer_unique_id(host, port)
-            # The add step uses the address to spot duplicates, so keep the ID
-            # in step with it and don't move onto another printer's address.
-            if any(
-                e.unique_id == unique_id and e.entry_id != entry.entry_id
+            address_id = _printer_unique_id(host, port)
+            # Don't move onto another printer's address
+            others = [
+                e
                 for e in self.hass.config_entries.async_entries(DOMAIN)
+                if e.entry_id != entry.entry_id and not is_accessory_entry(e)
+            ]
+            if any(
+                e.unique_id == address_id
+                or (e.data.get(CONF_HOST) == host and e.data.get(CONF_PORT) == port)
+                for e in others
             ):
                 return self.async_abort(reason="already_configured")
+            session = async_get_clientsession(self.hass)
             result = await SnapmakerClient.async_check_connection(
-                host, port, api_key, session=async_get_clientsession(self.hass)
+                host, port, api_key, session=session
             )
             if result == CONNECTION_OK:
-                updates: dict[str, Any] = {"unique_id": unique_id}
-                old_host = entry.data.get(CONF_HOST)
-                if entry.title == f"Snapmaker U1 ({old_host})":
-                    # Default title: follow the new address. A renamed entry
-                    # keeps the user's name.
-                    updates["title"] = f"Snapmaker U1 ({host})"
-                return self._async_update_and_finish(
-                    entry,
-                    "reconfigure_successful",
-                    data={
-                        **entry.data,
-                        CONF_HOST: host,
-                        CONF_PORT: port,
-                        CONF_API_KEY: api_key,
-                    },
-                    **updates,
+                serial = await SnapmakerClient.async_read_serial(
+                    host, port, session=session, api_key=api_key
                 )
-            errors["base"] = _connection_error(result)
+                known = str(entry.data.get(CONF_SERIAL) or "").upper() or None
+                data = {
+                    **entry.data,
+                    CONF_HOST: host,
+                    CONF_PORT: port,
+                    CONF_API_KEY: api_key,
+                }
+                updates: dict[str, Any] = {}
+                if serial and known and serial != known:
+                    # A different printer: that's a new entry, not this one
+                    errors["base"] = "wrong_printer"
+                elif serial and any(
+                    e.unique_id == _serial_unique_id(serial)
+                    or str(e.data.get(CONF_SERIAL) or "").upper() == serial
+                    for e in others
+                ):
+                    return self.async_abort(reason="already_configured")
+                else:
+                    if serial:
+                        data[CONF_SERIAL] = serial
+                        updates["unique_id"] = _serial_unique_id(serial)
+                    elif not known:
+                        # No serial to go by: keep the address-based ID in
+                        # step with the address, as before.
+                        updates["unique_id"] = address_id
+                    old_host = entry.data.get(CONF_HOST)
+                    if entry.title == f"Snapmaker U1 ({old_host})":
+                        # Default title: follow the new address. A renamed
+                        # entry keeps the user's name.
+                        updates["title"] = f"Snapmaker U1 ({host})"
+                    return self._async_update_and_finish(
+                        entry, "reconfigure_successful", data=data, **updates
+                    )
+            else:
+                errors["base"] = _connection_error(result)
 
         # Pre-fill the form with current values
         current_data = entry.data if entry else {}
@@ -440,7 +547,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     @callback
     def _async_update_and_finish(
         self, entry: ConfigEntry, reason: str, **changes: Any
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Save changes to an entry, make sure it reloads, and end the flow.
 
         A loaded entry reloads itself through its update listener; reloading
@@ -452,18 +559,18 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """
         changed = self.hass.config_entries.async_update_entry(entry, **changes)
         if not changed or not entry.update_listeners:
-            schedule_entry_reload(self.hass, entry.entry_id)
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
         return self.async_abort(reason=reason)
 
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """The printer rejected the stored API key."""
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Ask for the printer's new API key."""
         errors: dict[str, str] = {}
         entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
@@ -492,7 +599,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_reconfigure_accessory(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Change a PopStatus / PopKnomi's address or printer."""
         errors: dict[str, str] = {}
         entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
@@ -540,7 +647,7 @@ class SnapmakerOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Manage the options."""
         if user_input is not None:
             return self.async_create_entry(title="", data=user_input)
