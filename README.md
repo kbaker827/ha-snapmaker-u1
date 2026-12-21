@@ -45,6 +45,16 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.30.1](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.30.1)
+
+- Diagnostics include the connection's reconnect count and last error, the
+  Moonraker components and the printer's Klipper objects; camera URL
+  credentials and PopStatus/PopKnomi details are redacted.
+- The **Print Preview** image no longer asks the printer again on every
+  dashboard load when a file has no thumbnail or the download failed.
+- Many more tests (WebSocket loop, file-list changes, PopStatus/PopKnomi,
+  dashboard card, options).
+
 ### [1.30.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.30.0)
 
 - New **List files** service returns the printer's G-code files, to feed
@@ -440,9 +450,19 @@ to 10 minutes to finish.
 ### Diagnostics
 **Settings → Devices & Services → Snapmaker U1 → ⋮ → Download diagnostics**
 gives you the integration's options, everything it knows about the printer's
-state, connection status, camera URLs and Top Cover state. Your API key and the
-printer's serial number are redacted automatically. A PopStatus or PopKnomi entry
-has its own diagnostics with its address and last reported settings.
+state, camera URLs and Top Cover state, plus:
+
+- **Connection health**: whether the WebSocket is up, how often it dropped and
+  reconnected, the last reason and when, and the last error of the fallback
+  polling.
+- **Moonraker components** loaded on the printer (Spoolman, timelapse, …).
+- **Klipper objects**: every object the printer lists, and the ones the
+  integration builds entities from.
+
+Your API key, the printer's serial number and any user name or password in a
+camera URL are redacted automatically. A PopStatus or PopKnomi entry has its
+own diagnostics with its address and last reported settings, redacted the same
+way.
 
 ---
 
