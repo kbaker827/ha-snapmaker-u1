@@ -72,15 +72,24 @@ class PrinterMovedRepairFlow(RepairsFlow):
         )
 
     async def _async_check_new_address(self, data: Any) -> str | None:
-        """None when the new address is this printer and takes its key."""
+        """None only when the new address is this printer and takes its key.
+
+        The move is allowed only when the serial number read at the new
+        address matches the one this entry knows. A device that answers but
+        doesn't report a serial (or an entry that doesn't know its own) can't
+        be identified, so it is refused: saving it would hand the API key and
+        the printer's entities to an unverified device.
+        """
         port = data.get(CONF_PORT, DEFAULT_PORT)
         session = async_get_clientsession(self.hass)
-        known = str(data.get(CONF_SERIAL) or "").upper()
+        known = str(data.get(CONF_SERIAL) or "").strip().upper()
+        if not known:
+            return "serial_unavailable"
         # Asked without the key first: nothing secret goes to another device.
-        serial = await SnapmakerClient.async_read_serial(
-            self._host, port, session=session
+        serial = _normalize(
+            await SnapmakerClient.async_read_serial(self._host, port, session=session)
         )
-        if serial is not None and known and serial != known:
+        if serial and serial != known:
             return "wrong_printer"
         result = await SnapmakerClient.async_check_connection(
             self._host, port, data.get(CONF_API_KEY), session=session
@@ -89,15 +98,23 @@ class PrinterMovedRepairFlow(RepairsFlow):
             return "invalid_auth"
         if result != CONNECTION_OK:
             return "cannot_connect"
-        if serial is None and known:
+        if not serial:
             # Moonraker only answered with the key: check the serial again.
-            serial = await SnapmakerClient.async_read_serial(
-                self._host, port, session=session, api_key=data.get(CONF_API_KEY)
+            serial = _normalize(
+                await SnapmakerClient.async_read_serial(
+                    self._host, port, session=session, api_key=data.get(CONF_API_KEY)
+                )
             )
-            if serial is not None and serial != known:
-                return "wrong_printer"
+        if not serial:
+            return "serial_unavailable"
+        if serial != known:
+            return "wrong_printer"
         return None
 
+
+def _normalize(serial: str | None) -> str:
+    """A reported serial number, comparable with the stored one ("" if none)."""
+    return str(serial or "").strip().upper()
 
 async def async_create_fix_flow(
     hass: HomeAssistant, issue_id: str, data: dict[str, Any] | None

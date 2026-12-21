@@ -411,6 +411,50 @@ async def test_repair_flow_rechecks_the_serial_with_the_key():
     assert result["errors"] == {"base": "wrong_printer"}
 
 
+async def test_repair_flow_refuses_a_device_whose_serial_cant_be_read():
+    # Regression: both serial reads come back empty while /server/info answers.
+    # Without a serial the device can't be identified, so the move must not be
+    # saved: any device answering at that address would get the key.
+    flow = _repair(_keyed_entry())
+    with patch("custom_components.snapmaker_u1.repairs.async_get_clientsession"), patch(
+        REPAIR_SERIAL, AsyncMock(side_effect=[None, None])
+    ) as read_serial, patch(REPAIR_CHECK, AsyncMock(return_value=CONNECTION_OK)):
+        result = await flow.async_step_confirm({})
+
+    assert read_serial.await_count == 2
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "serial_unavailable"}
+    flow.hass.config_entries.async_update_entry.assert_not_called()
+    flow.hass.config_entries.async_schedule_reload.assert_not_called()
+
+
+async def test_repair_flow_moves_the_printer_when_the_keyed_serial_matches():
+    # Moonraker withholds the serial without the key; with it, it matches.
+    entry = _keyed_entry()
+    flow = _repair(entry)
+    with patch("custom_components.snapmaker_u1.repairs.async_get_clientsession"), patch(
+        REPAIR_SERIAL, AsyncMock(side_effect=[None, "u1abc123"])
+    ), patch(REPAIR_CHECK, AsyncMock(return_value=CONNECTION_OK)):
+        result = await flow.async_step_confirm({})
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    flow.hass.config_entries.async_update_entry.assert_called_once()
+
+
+async def test_repair_flow_refuses_an_entry_without_a_known_serial():
+    entry = _entry()
+    entry.data[CONF_API_KEY] = "secret"
+    flow = _repair(entry)
+    with patch("custom_components.snapmaker_u1.repairs.async_get_clientsession"), patch(
+        REPAIR_SERIAL, AsyncMock(return_value="U1ABC123")
+    ), patch(REPAIR_CHECK, AsyncMock(return_value=CONNECTION_OK)) as check:
+        result = await flow.async_step_confirm({})
+
+    assert result["errors"] == {"base": "serial_unavailable"}
+    check.assert_not_awaited()
+    flow.hass.config_entries.async_update_entry.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("connection", "error"),
     [(CONNECTION_INVALID_AUTH, "invalid_auth"), (CONNECTION_CANNOT_CONNECT, "cannot_connect")],
