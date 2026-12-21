@@ -127,9 +127,30 @@ async def test_delete_file_refusal_is_a_validation_error(tmp_path):
 # --- Pause at Layer --------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def issues():
+    """The issue registry as seen by the coordinator and the number."""
+    registry = MagicMock()
+    with patch(
+        "custom_components.snapmaker_u1.coordinator.ir.async_create_issue",
+        registry.create,
+    ), patch(
+        "custom_components.snapmaker_u1.coordinator.ir.async_delete_issue",
+        registry.delete,
+    ), patch(
+        "custom_components.snapmaker_u1.pause_at_layer.ir.async_delete_issue",
+        registry.delete,
+    ), patch("custom_components.snapmaker_u1.coordinator.dr.async_get"):
+        yield registry
+
+
 def _coordinator(layer=0, state="printing", target=0):
     coordinator = MagicMock(spec=SnapmakerDataUpdateCoordinator)
     coordinator.entry = MagicMock(entry_id="entry1")
+    coordinator.printer_name = "Workshop U1"
+    coordinator._report_pause_failure = (
+        lambda *a: SnapmakerDataUpdateCoordinator._report_pause_failure(coordinator, *a)
+    )
     coordinator._last_layer = layer
     coordinator.pause_at_layer = target
     coordinator._client = MagicMock(pause_print=AsyncMock())
@@ -183,13 +204,89 @@ async def test_no_pause_before_the_layer_or_when_off():
     coordinator._client.pause_print.assert_not_awaited()
 
 
-async def test_a_failed_pause_is_logged_not_raised(caplog):
+async def test_a_failed_pause_is_reported_not_raised(caplog, issues):
     coordinator, data = _coordinator(layer=9, target=10)
     coordinator._client.pause_print.side_effect = RuntimeError("Klipper not ready")
 
     await _step(coordinator, data, 10)
 
-    assert "Could not pause the print at layer 10" in caplog.text
+    # Logged as an error...
+    record = next(r for r in caplog.records if "Could not pause" in r.message)
+    assert record.levelname == "ERROR"
+    assert "at layer 10: Klipper not ready" in record.message
+    # ...raised as a repair issue...
+    issues.create.assert_called_once()
+    args, kwargs = issues.create.call_args
+    assert args[1:] == (DOMAIN, "pause_at_layer_failed_entry1")
+    assert kwargs["translation_key"] == "pause_at_layer_failed"
+    assert kwargs["translation_placeholders"] == {
+        "printer": "Workshop U1",
+        "layer": "10",
+        "error": "Klipper not ready",
+    }
+    # ...and fired as an event for automations
+    coordinator.hass.bus.async_fire.assert_called_once()
+    event, event_data = coordinator.hass.bus.async_fire.call_args.args
+    assert event == "snapmaker_u1_pause_at_layer_failed"
+    assert event_data["layer"] == 10
+    assert event_data["error"] == "Klipper not ready"
+    # The setting is not reset as if the pause had happened
+    assert coordinator.pause_at_layer == 10
+    issues.delete.assert_not_called()
+
+
+async def test_a_timeout_is_named_in_the_report(issues):
+    coordinator, data = _coordinator(layer=9, target=10)
+    coordinator._client.pause_print.side_effect = asyncio.TimeoutError()
+
+    await _step(coordinator, data, 10)
+
+    placeholders = issues.create.call_args.kwargs["translation_placeholders"]
+    assert placeholders["error"] == "TimeoutError"
+
+
+async def test_no_client_is_reported_too(issues):
+    coordinator, data = _coordinator(layer=9, target=10)
+    coordinator._client = None
+
+    await _step(coordinator, data, 10)
+
+    issues.create.assert_called_once()
+    assert coordinator.pause_at_layer == 10
+
+
+async def test_a_successful_pause_clears_an_earlier_failure(issues):
+    coordinator, data = _coordinator(layer=9, target=10)
+
+    await _step(coordinator, data, 10)
+
+    issues.delete.assert_called_once_with(
+        coordinator.hass, DOMAIN, "pause_at_layer_failed_entry1"
+    )
+    issues.create.assert_not_called()
+
+
+async def test_a_target_changed_while_pausing_is_kept():
+    coordinator, data = _coordinator(layer=9, target=10)
+
+    async def pause():
+        coordinator.pause_at_layer = 30  # set again while the command ran
+
+    coordinator._client.pause_print.side_effect = pause
+    await _step(coordinator, data, 10)
+
+    assert coordinator.pause_at_layer == 30
+
+
+async def test_setting_the_layer_clears_a_failure_issue(issues):
+    coordinator, _data = _coordinator(layer=5)
+    number = _number(coordinator)
+
+    await number.async_set_native_value(42)
+
+    issues.delete.assert_called_once_with(
+        number.hass, DOMAIN, "pause_at_layer_failed_entry1"
+    )
 
 
 def _number(coordinator):

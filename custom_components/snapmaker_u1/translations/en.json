@@ -282,7 +282,8 @@
       "print_paused": "Print paused",
       "print_cancelled": "Print cancelled",
       "first_layer_started": "First layer started",
-      "first_layer_complete": "First layer complete"
+      "first_layer_complete": "First layer complete",
+      "pause_at_layer_failed": "Pause at layer failed"
     }
   },
   "services": {
@@ -415,6 +416,12 @@
           "description": "Heat the bed to this instead."
         }
       }
+    }
+  },
+  "issues": {
+    "pause_at_layer_failed": {
+      "title": "{printer} did not pause at layer {layer}",
+      "description": "Pause at Layer reached layer {layer}, but the printer did not accept the pause command ({error}). The print is carrying on: pause it by hand if you still need to swap filament or add an insert.\n\nSetting Pause at Layer again clears this message."
     }
   }
 }

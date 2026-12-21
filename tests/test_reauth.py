@@ -56,12 +56,14 @@ async def test_reauth_shows_api_key_form(flow):
     assert result["description_placeholders"]["host"] == "192.0.2.10"
 
 
-async def test_reauth_with_valid_key_updates_entry_and_reloads(flow, entry):
+async def test_reauth_with_valid_key_updates_entry_and_reloads(flow, entry, shared_session):
     config_entries = flow.hass.config_entries
     with patch(CHECK, AsyncMock(return_value=CONNECTION_OK)) as check:
         result = await flow.async_step_reauth_confirm({CONF_API_KEY: "  new-key  "})
 
-    check.assert_awaited_once_with("192.0.2.10", 80, "new-key")
+    check.assert_awaited_once_with(
+        "192.0.2.10", 80, "new-key", session=shared_session
+    )
     config_entries.async_update_entry.assert_called_once_with(
         entry, data={**ENTRY_DATA, CONF_API_KEY: "new-key"}
     )
@@ -91,11 +93,11 @@ async def test_reauth_on_loaded_entry_leaves_reload_to_update_listener(flow, ent
     assert result["reason"] == "reauth_successful"
 
 
-async def test_reauth_with_blank_key_clears_it(flow, entry):
+async def test_reauth_with_blank_key_clears_it(flow, entry, shared_session):
     with patch(CHECK, AsyncMock(return_value=CONNECTION_OK)) as check:
         await flow.async_step_reauth_confirm({CONF_API_KEY: ""})
 
-    check.assert_awaited_once_with("192.0.2.10", 80, None)
+    check.assert_awaited_once_with("192.0.2.10", 80, None, session=shared_session)
     data = flow.hass.config_entries.async_update_entry.call_args.kwargs["data"]
     assert data[CONF_API_KEY] is None
 

@@ -103,7 +103,7 @@ async def test_confirm_reports_rejected_key(flow):
     assert result["errors"] == {"base": "invalid_auth"}
 
 
-async def test_known_printer_at_new_address_is_followed(flow):
+async def test_known_printer_at_new_address_is_followed(flow, shared_session):
     entry = _printer_entry("192.0.2.10", serial="U1ABC123")
     flow._async_current_entries.return_value = [entry]
     flow.hass.config_entries.async_entries.return_value = [entry]
@@ -111,7 +111,7 @@ async def test_known_printer_at_new_address_is_followed(flow):
     with patch(READ_SERIAL, AsyncMock(return_value="U1ABC123")) as read_serial:
         result = await flow.async_step_zeroconf(_discovery())
 
-    read_serial.assert_awaited_once_with("192.0.2.30", 80)
+    read_serial.assert_awaited_once_with("192.0.2.30", 80, session=shared_session)
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
     flow.hass.config_entries.async_update_entry.assert_called_once_with(

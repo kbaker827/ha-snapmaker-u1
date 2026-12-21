@@ -64,3 +64,8 @@ def unique_id_prefix(entry) -> str:
 def printer_device_identifier(entry) -> tuple[str, str]:
     """Device registry identifier of a printer (stable across IP changes)."""
     return (DOMAIN, entry.entry_id)
+
+
+def pause_failed_issue_id(entry) -> str:
+    """Repair issue raised when Pause at Layer could not pause the print."""
+    return f"pause_at_layer_failed_{entry.entry_id}"
