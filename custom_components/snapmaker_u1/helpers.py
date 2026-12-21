@@ -4,6 +4,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from homeassistant.exceptions import HomeAssistantError
+
+from .const import DOMAIN
+
 
 def log_entity_error(logger: logging.Logger, entity: Any, what: str) -> None:
     """Log the exception being handled while an entity read its state.
@@ -28,3 +32,23 @@ def log_entity_error(logger: logging.Logger, entity: Any, what: str) -> None:
         "available" if what == "availability" else "unknown",
         exc_info=True,
     )
+
+
+def translated_error(
+    cls: type[HomeAssistantError], key: str, **placeholders: Any
+) -> HomeAssistantError:
+    """An error whose message comes from the "exceptions" section of strings.json.
+
+    Home Assistant shows it in the user's language. Placeholders are turned
+    into strings, as the translation layer expects.
+    """
+    return cls(
+        translation_domain=DOMAIN,
+        translation_key=key,
+        translation_placeholders={name: str(value) for name, value in placeholders.items()},
+    )
+
+
+def error_reason(exc: BaseException) -> str:
+    """What went wrong, for an error message. A timeout's message is empty."""
+    return str(exc) or type(exc).__name__

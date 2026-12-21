@@ -17,7 +17,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, unique_id_prefix
-from .helpers import log_entity_error
+from .helpers import error_reason, log_entity_error, translated_error
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label
 from .maintenance import PART_FAN, extruder_key
@@ -348,12 +348,17 @@ class SnapmakerButton(SnapmakerBaseEntity, ButtonEntity):
             return
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Snapmaker U1 is not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         try:
             await self.entity_description.press_fn(client)
         except ValueError as exc:
-            raise ServiceValidationError(str(exc)) from exc
+            raise translated_error(
+                ServiceValidationError, "invalid_argument", error=str(exc)
+            ) from exc
         except Exception as exc:
-            raise HomeAssistantError(
-                f"Could not press {self.entity_description.key}: {exc}"
+            raise translated_error(
+                HomeAssistantError,
+                "press_failed",
+                button=self.entity_description.key,
+                error=error_reason(exc),
             ) from exc

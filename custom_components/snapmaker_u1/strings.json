@@ -291,27 +291,71 @@
   "services": {
     "execute_gcode": {
       "name": "Execute G-code",
-      "description": "Send a raw G-code command or macro to the printer."
+      "description": "Send a raw G-code command or macro to the printer.",
+      "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
+        }
+      }
     },
     "set_bed_temperature": {
       "name": "Set Bed Temperature",
-      "description": "Set the heated bed target temperature."
+      "description": "Set the heated bed target temperature.",
+      "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
+        }
+      }
     },
     "set_nozzle_temperature": {
       "name": "Set Nozzle Temperature",
-      "description": "Set a nozzle (extruder) target temperature."
+      "description": "Set a nozzle (extruder) target temperature.",
+      "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
+        }
+      }
     },
     "start_print": {
       "name": "Start Print",
-      "description": "Start printing a G-code file from the printer's storage."
+      "description": "Start printing a G-code file from the printer's storage.",
+      "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
+        }
+      }
     },
     "exclude_object": {
       "name": "Exclude object",
       "description": "Stop printing one labelled object of the running print (EXCLUDE_OBJECT). Needs object labels from the slicer. Can't be undone for this print.",
       "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
         "config_entry_id": {
           "name": "Config Entry",
-          "description": "The config entry ID for the printer."
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
         },
         "name": {
           "name": "Object name",
@@ -323,9 +367,13 @@
       "name": "Move axis",
       "description": "Jog the toolhead (X, Y) or the bed (Z) by a distance from where it is now. The axis must be homed. Refused while a print is running or paused.",
       "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
         "config_entry_id": {
           "name": "Config Entry",
-          "description": "The config entry ID for the printer."
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
         },
         "axis": {
           "name": "Axis",
@@ -341,9 +389,13 @@
       "name": "Extrude or retract filament",
       "description": "Push filament out of the active tool's nozzle, or pull it back with a negative length. The nozzle must be hot. Refused while a print is running or paused.",
       "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
         "config_entry_id": {
           "name": "Config Entry",
-          "description": "The config entry ID for the printer."
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
         },
         "length": {
           "name": "Length",
@@ -359,9 +411,13 @@
       "name": "Delete file",
       "description": "Delete a G-code file from the printer. The file of the print that is running or paused can't be deleted.",
       "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
         "config_entry_id": {
           "name": "Config Entry",
-          "description": "The config entry ID for the printer."
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
         },
         "filename": {
           "name": "File name",
@@ -373,9 +429,13 @@
       "name": "Save timelapse",
       "description": "Copy a timelapse video from the printer to Home Assistant's media folder (My media → snapmaker_u1). Returns the saved file's path.",
       "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
         "config_entry_id": {
           "name": "Config Entry",
-          "description": "The config entry ID for the printer."
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
         },
         "filename": {
           "name": "File name",
@@ -387,9 +447,13 @@
       "name": "Move or rename file",
       "description": "Move or rename a G-code file on the printer. A folder in the new name is created if needed. The file of the print that is running or paused can't be moved.",
       "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
         "config_entry_id": {
           "name": "Config Entry",
-          "description": "The config entry ID for the printer."
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
         },
         "filename": {
           "name": "File name",
@@ -405,9 +469,13 @@
       "name": "Preheat",
       "description": "Heat the bed and every nozzle with filament in it. Each nozzle goes to the low end of its spool's range (from the RFID tag, or typical values for its material); the bed to the warmest any loaded filament wants. Refused while a print is running or paused.",
       "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
         "config_entry_id": {
           "name": "Config Entry",
-          "description": "The config entry ID for the printer."
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
         },
         "nozzle_temperature": {
           "name": "Nozzle temperature",
@@ -416,6 +484,20 @@
         "bed_temperature": {
           "name": "Bed temperature",
           "description": "Heat the bed to this instead."
+        }
+      }
+    },
+    "list_files": {
+      "name": "List files",
+      "description": "List the G-code files on the printer, newest first, with their size and when they were last changed. Use a path from the response with Start print, Move or rename file, or Delete file.",
+      "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
         }
       }
     }
@@ -444,6 +526,80 @@
           "entry_removed": "This printer has been removed from Home Assistant."
         }
       }
+    }
+  },
+  "exceptions": {
+    "not_loaded": {
+      "message": "The Snapmaker U1 with config entry ID {entry_id} is not loaded: check that it exists, and that the printer is on and reachable."
+    },
+    "not_a_printer": {
+      "message": "{name} is a BIQU accessory, not a printer: choose a Snapmaker U1 printer."
+    },
+    "device_not_found": {
+      "message": "Device {device_id} isn't a Snapmaker U1 printer: choose a printer."
+    },
+    "print_running_move": {
+      "message": "A print is running: moving the toolhead or the filament now would ruin it. Cancel or finish the print first."
+    },
+    "print_running_start": {
+      "message": "A print is already running. Cancel or finish it before starting {filename}."
+    },
+    "print_running_preheat": {
+      "message": "A print is running: preheating would change its temperatures."
+    },
+    "klipper_not_ready_preheat": {
+      "message": "Klipper isn't ready: restart it or clear the error, then preheat."
+    },
+    "no_timelapse": {
+      "message": "The printer has no timelapse video yet: give a file name, or record a print with timelapse on."
+    },
+    "nozzle_out_of_range": {
+      "message": "This printer has {count} nozzle(s): extruder_index {index} doesn't exist. Use 0 to {highest}."
+    },
+    "invalid_argument": {
+      "message": "{error}"
+    },
+    "command_failed": {
+      "message": "Snapmaker U1 command failed: {error}"
+    },
+    "not_connected": {
+      "message": "The Snapmaker U1 is not connected."
+    },
+    "press_failed": {
+      "message": "Could not press {button}: {error}"
+    },
+    "set_value_failed": {
+      "message": "Could not set {entity} to {value}: {error}"
+    },
+    "change_failed": {
+      "message": "Could not change {entity}: {error}"
+    },
+    "switch_failed": {
+      "message": "Could not switch {entity}: {error}"
+    },
+    "start_print_failed": {
+      "message": "Could not start {filename}: {error}"
+    },
+    "print_running_tool_change": {
+      "message": "Can't change tools while a print is running or paused."
+    },
+    "tool_change_failed": {
+      "message": "Could not switch to tool {tool}: {error}"
+    },
+    "unknown_option": {
+      "message": "{option} isn't one of the options."
+    },
+    "top_cover_failed": {
+      "message": "Could not set the Top Cover mode: {error}"
+    },
+    "bed_mesh_failed": {
+      "message": "Could not load bed mesh {profile}: {error}"
+    },
+    "print_layer_passed": {
+      "message": "The print is already at layer {layer}: pick a later layer."
+    },
+    "accessory_failed": {
+      "message": "The BIQU device didn't take the change: {error}"
     }
   }
 }

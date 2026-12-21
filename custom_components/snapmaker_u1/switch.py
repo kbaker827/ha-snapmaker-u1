@@ -15,6 +15,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, unique_id_prefix
+from .helpers import error_reason, translated_error
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label, chamber_object_name
 from .firmware_controls import FirmwareSwitch, firmware_switch_descriptions
@@ -90,11 +91,16 @@ class WorkLightSwitch(SnapmakerBaseEntity, SwitchEntity):
     async def _set_light(self, on: bool) -> None:
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Snapmaker U1 is not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         try:
             await client.set_work_light(on)
         except Exception as exc:
-            raise HomeAssistantError(f"Could not switch the work light: {exc}") from exc
+            raise translated_error(
+                HomeAssistantError,
+                "switch_failed",
+                entity="work light",
+                error=error_reason(exc),
+            ) from exc
         # Optimistic update – Moonraker doesn't report M355 state back
         self._optimistic_state = on
         if self.coordinator.data:
@@ -140,11 +146,16 @@ class ChamberFilterSwitch(SnapmakerBaseEntity, SwitchEntity):
     async def _set(self, on: bool) -> None:
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Snapmaker U1 is not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         try:
             await client.set_chamber_filter(self._pin_key, on)
         except Exception as exc:
-            raise HomeAssistantError(f"Could not switch {self._pin_key}: {exc}") from exc
+            raise translated_error(
+                HomeAssistantError,
+                "switch_failed",
+                entity=self._pin_key,
+                error=error_reason(exc),
+            ) from exc
 
 
 class TimelapseSwitch(SnapmakerBaseEntity, SwitchEntity):
@@ -172,10 +183,13 @@ class TimelapseSwitch(SnapmakerBaseEntity, SwitchEntity):
     async def _set(self, on: bool) -> None:
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Snapmaker U1 is not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         try:
             await client.set_timelapse_enabled(on)
         except Exception as exc:
-            raise HomeAssistantError(
-                f"Could not switch timelapse {'on' if on else 'off'}: {exc}"
+            raise translated_error(
+                HomeAssistantError,
+                "switch_failed",
+                entity="timelapse",
+                error=error_reason(exc),
             ) from exc

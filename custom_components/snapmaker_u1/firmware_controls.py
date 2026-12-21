@@ -20,6 +20,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .const import unique_id_prefix
+from .helpers import error_reason, translated_error
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .pysnapmaker import snapmaker_status as sm
 from .pysnapmaker.client import SnapmakerClient
@@ -159,14 +160,19 @@ class _FirmwareEntity(SnapmakerBaseEntity):
     async def _send(self, set_fn, value) -> None:
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Snapmaker U1 is not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         try:
             await set_fn(client, value)
         except ValueError as exc:
-            raise ServiceValidationError(str(exc)) from exc
+            raise translated_error(
+                ServiceValidationError, "invalid_argument", error=str(exc)
+            ) from exc
         except Exception as exc:
-            raise HomeAssistantError(
-                f"Could not change {self.name or self.entity_description.key}: {exc}"
+            raise translated_error(
+                HomeAssistantError,
+                "change_failed",
+                entity=self.name or self.entity_description.key,
+                error=error_reason(exc),
             ) from exc
 
 
