@@ -15,6 +15,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, is_accessory_entry, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
+from .helpers import log_entity_error
 from .definitions import (
     PRINTER_BINARY_SENSORS,
     SnapmakerBinarySensorEntityDescription,
@@ -61,15 +62,9 @@ async def async_setup_entry(
     # Add dynamic filament runout sensors for each discovered sensor
     if coordinator.client:
         for key in coordinator.client.filament_sensor_keys:
-            # Friendly name: "filament_motion_sensor e0_filament" -> "E0 Filament"
-            sensor_name = key.split(" ", 1)[-1].replace("_", " ").title()
             desc = SnapmakerBinarySensorEntityDescription(
                 key=f"filament_{key}",
-                name=(
-                    sensor_name
-                    if sensor_name.lower().endswith("filament")
-                    else f"{sensor_name} Filament"
-                ),
+                translation_key="filament_runout",
                 device_class=BinarySensorDeviceClass.PROBLEM,
                 icon="mdi:alert-circle",
                 value_fn=_make_filament_value_fn(key),
@@ -137,7 +132,8 @@ class SnapmakerBinarySensor(SnapmakerBaseEntity, BinarySensorEntity):
             return None
         try:
             value = self.entity_description.value_fn(self)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; the sensor shows unknown
+            log_entity_error(_LOGGER, self, "value")
             return None
         return None if value is None else bool(value)
 
@@ -149,7 +145,8 @@ class SnapmakerBinarySensor(SnapmakerBaseEntity, BinarySensorEntity):
             return False
         try:
             return self.entity_description.available_fn(self)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; stays available
+            log_entity_error(_LOGGER, self, "availability")
             return True
 
     @property
@@ -159,8 +156,29 @@ class SnapmakerBinarySensor(SnapmakerBaseEntity, BinarySensorEntity):
             return {}
         try:
             return fn(self)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; no attributes
+            log_entity_error(_LOGGER, self, "attributes")
             return {}
+
+
+def filament_sensor_label(sensor_key: str) -> str:
+    """The sensor part of a runout sensor's name, from its Klipper object.
+
+    "filament_motion_sensor e0_filament" -> "E0", "filament_switch_sensor
+    runout" -> "Runout". The translated name adds "Filament".
+    """
+    kind, _, name = sensor_key.partition(" ")
+    label = name.replace("_", " ").strip()
+    if label.lower().endswith("filament"):
+        label = label[: -len("filament")].strip()
+    if not label:  # a sensor called just "filament": name it by its type
+        label = kind.removeprefix("filament_").replace("_", " ")
+    return label.title()
+
+
+def filament_sensor_unique_id(entry: ConfigEntry, sensor_key: str) -> str:
+    """Unique ID of a runout sensor. Klipper object names contain a space."""
+    return f"{unique_id_prefix(entry)}filament_{sensor_key.replace(' ', '_')}"
 
 
 class SnapmakerFilamentBinarySensor(SnapmakerBinarySensor):
@@ -173,9 +191,10 @@ class SnapmakerFilamentBinarySensor(SnapmakerBinarySensor):
         sensor_key: str,
     ) -> None:
         super().__init__(coordinator, description)
-        id_prefix = unique_id_prefix(coordinator.entry)
-        self._attr_unique_id = f"{id_prefix}filament_{sensor_key}"
-        self._attr_has_entity_name = False  # Use full name set in description
+        self._attr_unique_id = filament_sensor_unique_id(coordinator.entry, sensor_key)
+        self._attr_translation_placeholders = {
+            "sensor": filament_sensor_label(sensor_key)
+        }
 
 
 class SnapmakerOnlineSensor(SnapmakerBaseEntity, BinarySensorEntity):

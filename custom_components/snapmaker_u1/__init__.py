@@ -32,6 +32,8 @@ from .const import (
     CONF_PORT,
     CONF_SERIAL,
     CONF_TEMPERATURE_UNIT,
+    CONFIG_ENTRY_MINOR_VERSION,
+    CONFIG_ENTRY_VERSION,
     DATA_POPSTATUS,
     DEFAULT_PORT,
     DEFAULT_TEMPERATURE_UNIT,
@@ -380,20 +382,69 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Migrate an entry created by an older version of the integration."""
-    if entry.version > 1:
+    """Migrate an entry created by an older version of the integration.
+
+    Every step up to the current minor version runs in turn, then the entry
+    is saved once.
+    """
+    if entry.version > CONFIG_ENTRY_VERSION:
         # Created by a newer version; don't guess at its layout.
         return False
-    if entry.minor_version < 2:
-        updates: dict = {"minor_version": 2}
-        if not is_accessory_entry(entry):
+    if entry.minor_version >= CONFIG_ENTRY_MINOR_VERSION:
+        return True
+    updates: dict = {"minor_version": CONFIG_ENTRY_MINOR_VERSION}
+    if not is_accessory_entry(entry):
+        if entry.minor_version < 2:
             await _async_migrate_ids_off_host(hass, entry)
             unique_id = _current_printer_unique_id(hass, entry)
             if unique_id is not None:
                 updates["unique_id"] = unique_id
-        hass.config_entries.async_update_entry(entry, **updates)
-        _LOGGER.debug("Migrated %s to version 1.2", entry.title)
+        if entry.minor_version < 3:
+            await _async_migrate_runout_sensor_ids(hass, entry)
+    hass.config_entries.async_update_entry(entry, **updates)
+    _LOGGER.debug(
+        "Migrated %s to version %s.%s",
+        entry.title,
+        CONFIG_ENTRY_VERSION,
+        CONFIG_ENTRY_MINOR_VERSION,
+    )
     return True
+
+
+async def _async_migrate_runout_sensor_ids(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Drop the space from filament runout sensor unique IDs (1.3).
+
+    They were built from the Klipper object name, for example
+    "<entry id>_filament_filament_motion_sensor e0_filament". Renaming in
+    place keeps the entity ID, its history and automations.
+    """
+    registry = er.async_get(hass)
+    prefix = f"{unique_id_prefix(entry)}filament_"
+
+    @callback
+    def _new_unique_id(reg_entry: er.RegistryEntry) -> dict[str, str] | None:
+        unique_id = reg_entry.unique_id
+        if (
+            reg_entry.domain != "binary_sensor"
+            or not unique_id.startswith(prefix)
+            or " " not in unique_id
+        ):
+            return None
+        new_unique_id = unique_id.replace(" ", "_")
+        if registry.async_get_entity_id(
+            reg_entry.domain, reg_entry.platform, new_unique_id
+        ):
+            _LOGGER.warning(
+                "Not migrating %s: unique ID %s is already taken",
+                reg_entry.entity_id,
+                new_unique_id,
+            )
+            return None
+        return {"new_unique_id": new_unique_id}
+
+    await er.async_migrate_entries(hass, entry.entry_id, _new_unique_id)
 
 
 def _current_printer_unique_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:

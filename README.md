@@ -45,6 +45,14 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.28.2](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.28.2)
+
+- Filament runout sensors are named like every other entity (translated, with
+  the printer's name in front, e.g. *Snapmaker U1 E0 Filament*). Existing
+  entity IDs and history are kept: their unique IDs are migrated in place.
+- An entity whose value can't be read now logs a warning with the error
+  (once per entity) instead of silently showing unknown.
+
 ### [1.28.1](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.28.1)
 
 - **Pause at Layer** no longer fails silently: when the printer doesn't accept
@@ -225,7 +233,7 @@ No Snapmaker account or cloud connection is required. The integration does
 | Printing | On while a print is running |
 | Paused | On while a print is paused |
 | Error | On when a Klipper/print error is active (message in attributes) |
-| Filament runout | One per filament sensor (the U1's `filament_motion_sensor e0…e3` and any `filament_switch_sensor`); on when filament is **not** detected |
+| Filament runout | One per filament sensor (the U1's `filament_motion_sensor e0…e3`, named *E0 Filament* … *E3 Filament*, and any `filament_switch_sensor`); on when filament is **not** detected |
 | Timelapse Recording | On while the printer's own timelapse records ([details](#snapmaker-firmware-features)) |
 | T0–T3 Feeder Problem / Interrupted Print | A filament feeder error, and a print a power cut interrupted that can be resumed ([details](#snapmaker-firmware-features)) |
 | Panda Breath / DragonBreath Connected, Drying, Fault | Chamber heater link, Panda Breath filament drying and DragonBreath faults ([details](#panda-breath--dragonbreath-chamber-heater)) |

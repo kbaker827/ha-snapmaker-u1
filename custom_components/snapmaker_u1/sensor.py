@@ -14,6 +14,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, unique_id_prefix
+from .helpers import log_entity_error
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import (
     CHAMBER_SENSOR_TEMPLATE,
@@ -357,7 +358,8 @@ class SnapmakerSensor(SnapmakerBaseEntity, SensorEntity):
             return None
         try:
             return self.entity_description.value_fn(self)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; the sensor shows unknown
+            log_entity_error(_LOGGER, self, "value")
             return None
 
     @property
@@ -368,14 +370,16 @@ class SnapmakerSensor(SnapmakerBaseEntity, SensorEntity):
             return False
         try:
             return self.entity_description.available_fn(self)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; stays available
+            log_entity_error(_LOGGER, self, "availability")
             return True
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         try:
             return self.entity_description.extra_attributes_fn(self)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; no attributes
+            log_entity_error(_LOGGER, self, "attributes")
             return {}
 
 

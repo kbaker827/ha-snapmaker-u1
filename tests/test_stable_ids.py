@@ -24,6 +24,7 @@ from custom_components.snapmaker_u1.const import (
     CONF_ENTRY_TYPE,
     CONF_HOST,
     CONF_PORT,
+    CONFIG_ENTRY_MINOR_VERSION,
     DOMAIN,
     unique_id_prefix,
 )
@@ -105,7 +106,7 @@ async def test_migration_rekeys_entities_and_device(registries):
 
     assert await integration.async_migrate_entry(hass, entry) is True
 
-    rename = migrate.await_args.args[2]
+    rename = migrate.await_args_list[0].args[2]
     assert rename(_reg_entry(f"{HOST}_print_progress")) == {
         "new_unique_id": "entry1_print_progress"
     }
@@ -118,7 +119,9 @@ async def test_migration_rekeys_entities_and_device(registries):
     device_registry.async_update_device.assert_called_once_with(
         "dev1", new_identifiers={(DOMAIN, "entry1")}
     )
-    hass.config_entries.async_update_entry.assert_called_once_with(entry, minor_version=2)
+    hass.config_entries.async_update_entry.assert_called_once_with(
+        entry, minor_version=CONFIG_ENTRY_MINOR_VERSION
+    )
 
 
 async def test_migration_corrects_a_stale_entry_unique_id(registries):
@@ -130,7 +133,9 @@ async def test_migration_corrects_a_stale_entry_unique_id(registries):
     await integration.async_migrate_entry(hass, entry)
 
     hass.config_entries.async_update_entry.assert_called_once_with(
-        entry, minor_version=2, unique_id=f"snapmaker_u1_{HOST}_80"
+        entry,
+        minor_version=CONFIG_ENTRY_MINOR_VERSION,
+        unique_id=f"snapmaker_u1_{HOST}_80",
     )
 
 
@@ -140,7 +145,7 @@ async def test_migration_skips_unique_id_already_taken(registries):
 
     await integration.async_migrate_entry(MagicMock(), _entry())
 
-    rename = migrate.await_args.args[2]
+    rename = migrate.await_args_list[0].args[2]
     assert rename(_reg_entry(f"{HOST}_print_progress")) is None
 
 
@@ -161,17 +166,73 @@ async def test_accessory_entry_only_bumps_version(registries):
     assert await integration.async_migrate_entry(hass, entry) is True
 
     migrate.assert_not_awaited()
-    hass.config_entries.async_update_entry.assert_called_once_with(entry, minor_version=2)
+    hass.config_entries.async_update_entry.assert_called_once_with(
+        entry, minor_version=CONFIG_ENTRY_MINOR_VERSION
+    )
 
 
 async def test_migrated_entry_is_left_alone(registries):
     _entity_registry, _device_registry, _device, migrate = registries
     hass = MagicMock()
 
-    assert await integration.async_migrate_entry(hass, _entry(minor_version=2)) is True
+    entry = _entry(minor_version=CONFIG_ENTRY_MINOR_VERSION)
+    assert await integration.async_migrate_entry(hass, entry) is True
 
     migrate.assert_not_awaited()
     hass.config_entries.async_update_entry.assert_not_called()
+
+
+# --- 1.3: runout sensor unique IDs without a space -------------------------------
+
+
+async def test_runout_sensor_ids_lose_their_space(registries):
+    _entity_registry, _device_registry, _device, migrate = registries
+    hass = MagicMock()
+    entry = _entry(minor_version=2)
+
+    assert await integration.async_migrate_entry(hass, entry) is True
+
+    # Only the runout step runs for a 1.2 entry
+    migrate.assert_awaited_once()
+    rename = migrate.await_args.args[2]
+    old = "entry1_filament_filament_motion_sensor e0_filament"
+    assert rename(_reg_entry(old, domain="binary_sensor")) == {
+        "new_unique_id": "entry1_filament_filament_motion_sensor_e0_filament"
+    }
+    # Other entities and already-migrated IDs are left alone
+    assert rename(_reg_entry("entry1_filament_used")) is None
+    assert rename(_reg_entry("entry1_filament_x y", domain="sensor")) is None
+    assert (
+        rename(
+            _reg_entry(
+                "entry1_filament_filament_motion_sensor_e0_filament",
+                domain="binary_sensor",
+            )
+        )
+        is None
+    )
+    hass.config_entries.async_update_entry.assert_called_once_with(
+        entry, minor_version=CONFIG_ENTRY_MINOR_VERSION
+    )
+
+
+async def test_runout_sensor_id_already_taken_is_skipped(registries):
+    entity_registry, _device_registry, _device, migrate = registries
+    entity_registry.async_get_entity_id.return_value = "binary_sensor.taken"
+
+    await integration.async_migrate_entry(MagicMock(), _entry(minor_version=2))
+
+    rename = migrate.await_args.args[2]
+    old = "entry1_filament_filament_motion_sensor e0_filament"
+    assert rename(_reg_entry(old, domain="binary_sensor")) is None
+
+
+async def test_a_pre_1_2_entry_runs_every_step(registries):
+    _entity_registry, _device_registry, _device, migrate = registries
+
+    await integration.async_migrate_entry(MagicMock(), _entry(minor_version=1))
+
+    assert migrate.await_count == 2  # host -> entry ID, then the runout IDs
 
 
 async def test_entry_from_newer_version_is_refused(registries):
@@ -182,7 +243,7 @@ async def test_entry_from_newer_version_is_refused(registries):
 
 
 def test_new_entries_start_at_the_current_minor_version():
-    assert SnapmakerConfigFlow.MINOR_VERSION == 2
+    assert SnapmakerConfigFlow.MINOR_VERSION == CONFIG_ENTRY_MINOR_VERSION >= 3
 
 
 # --- reconfigure ---------------------------------------------------------------
