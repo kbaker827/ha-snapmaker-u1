@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("homeassistant")
 
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import AbortFlow, FlowResultType
 
 from custom_components.snapmaker_u1.config_flow import SnapmakerConfigFlow
 from custom_components.snapmaker_u1.const import (
@@ -94,6 +94,60 @@ async def test_confirm_creates_entry_with_serial(flow):
         CONF_API_KEY: None,
         CONF_SERIAL: "U1ABC123",
     }
+
+
+async def test_announcement_without_serial_reads_it_before_adding(flow):
+    """Without "sn" the flow was keyed on the address only, so the printer
+    was added again; it is now asked for its serial, like the manual step."""
+    await flow.async_step_zeroconf(_discovery(sn=""))
+    flow.async_set_unique_id.reset_mock()
+    read = AsyncMock(return_value="U1ABC123")
+    with patch(CHECK, AsyncMock(return_value=CONNECTION_OK)), patch(READ_SERIAL, read):
+        result = await flow.async_step_zeroconf_confirm({CONF_API_KEY: "key"})
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_SERIAL] == "U1ABC123"
+    assert read.await_args.kwargs["api_key"] == "key"
+    flow.async_set_unique_id.assert_awaited_once_with(
+        "U1ABC123", raise_on_progress=False
+    )
+    flow._abort_if_unique_id_configured.assert_called()
+
+
+async def test_announcement_without_serial_of_a_known_printer_aborts(flow):
+    """The printer set up by hostname, discovered by IP without "sn"."""
+    known = _printer_entry("u1.local", serial="U1ABC123")
+    await flow.async_step_zeroconf(_discovery(sn=""))
+    flow._async_current_entries.return_value = [known]
+    with (
+        patch(CHECK, AsyncMock(return_value=CONNECTION_OK)),
+        patch(READ_SERIAL, AsyncMock(return_value="U1ABC123")),
+        pytest.raises(AbortFlow) as raised,
+    ):
+        await flow.async_step_zeroconf_confirm({CONF_API_KEY: ""})
+
+    assert raised.value.reason == "already_configured"
+
+
+async def test_announcement_without_serial_is_added_when_unreadable(flow):
+    await flow.async_step_zeroconf(_discovery(sn=""))
+    with (
+        patch(CHECK, AsyncMock(return_value=CONNECTION_OK)),
+        patch(READ_SERIAL, AsyncMock(return_value=None)),
+    ):
+        result = await flow.async_step_zeroconf_confirm({CONF_API_KEY: ""})
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert CONF_SERIAL not in result["data"]
+
+
+async def test_announced_serial_is_not_read_again(flow):
+    await flow.async_step_zeroconf(_discovery())
+    read = AsyncMock()
+    with patch(CHECK, AsyncMock(return_value=CONNECTION_OK)), patch(READ_SERIAL, read):
+        await flow.async_step_zeroconf_confirm({CONF_API_KEY: ""})
+
+    read.assert_not_awaited()
 
 
 async def test_confirm_reports_rejected_key(flow):
