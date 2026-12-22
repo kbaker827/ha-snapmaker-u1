@@ -20,7 +20,7 @@
     "custom_components.snapmaker_u1.pysnapmaker"
   ],
   "requirements": [],
-  "version": "1.30.4",
+  "version": "1.31.0",
   "zeroconf": [
     {
       "type": "_snapmaker._tcp.local.",

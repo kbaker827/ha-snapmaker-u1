@@ -2487,6 +2487,23 @@ class SnapmakerClient:
         data = await self._get(ENDPOINT_FILES_LIST)
         return data.get("result", [])
 
+    async def list_history(self, limit: int = 10) -> list[dict]:
+        """The newest ``limit`` print jobs from Moonraker's history, newest first.
+
+        Raises ValueError when the printer's Moonraker has no history
+        component, and aiohttp errors when it can't be reached.
+        """
+        if not self.has_history:
+            raise ValueError("The printer keeps no print history")
+        data = await self._get(
+            ENDPOINT_HISTORY_LIST, params={"limit": int(limit), "order": "desc"}
+        )
+        result = data.get("result") if isinstance(data, dict) else None
+        jobs = result.get("jobs") if isinstance(result, dict) else None
+        if not isinstance(jobs, list):
+            return []
+        return [job for job in jobs if isinstance(job, dict)]
+
     async def fetch_thumbnail(self, filename: str) -> tuple[bytes, str] | None:
         """Largest preview image of a G-code file as (bytes, content type).
 

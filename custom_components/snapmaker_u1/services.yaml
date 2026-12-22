@@ -451,3 +451,40 @@ list_files:
       selector:
         config_entry:
           integration: snapmaker_u1
+
+list_print_history:
+  name: List print history
+  description: >
+    List the printer's most recent print jobs, newest first, with how each
+    one ended, when it ran, how long it took and the filament it used. Needs
+    Moonraker's history component (on by default on the U1).
+  fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
+    config_entry_id:
+      name: Config Entry
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
+      selector:
+        config_entry:
+          integration: snapmaker_u1
+    limit:
+      name: Number of jobs
+      description: How many of the most recent jobs to return (1–100).
+      required: false
+      default: 10
+      selector:
+        number:
+          min: 1
+          max: 100
+          mode: box
