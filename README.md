@@ -45,6 +45,27 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.31.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.31.0)
+
+- New **List print history** service returns the printer's recent print jobs,
+  newest first: how each ended, when it ran, how long it took, the filament it
+  used and whether the file is still on the printer
+  ([example](#list-print-history)).
+
+### [1.30.2](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.30.2) to [1.30.4](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.30.4)
+
+- **Free Storage** updates after a file is uploaded, deleted or moved. It used
+  to wait for the next print to finish.
+- A printer discovered without its serial number in the announcement is asked
+  for it before it is added, so a printer already set up by hostname isn't
+  added a second time.
+- Errors inside the integration (a printer message it can't read, an entity
+  update that fails) are logged as warnings with details the first time,
+  instead of only in debug logs, so values that stop updating can be
+  reported.
+- Reloading the integration no longer leaves the firmware check retrying in
+  the background.
+
 ### [1.30.1](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.30.1)
 
 - Diagnostics include the connection's reconnect count and last error, the
@@ -434,6 +455,7 @@ refused while a print runs or is paused.
 | `snapmaker_u1.delete_file` | Delete a G-code file from the printer (not the one being printed) |
 | `snapmaker_u1.save_timelapse` | Copy a timelapse video (the newest by default) to the media folder, under My media → snapmaker_u1. Returns the saved path |
 | `snapmaker_u1.list_files` | List the G-code files on the printer (newest first, with size and last change), to pick a name for `start_print`, `move_file` or `delete_file`. Returns a response ([example](#list-files)) |
+| `snapmaker_u1.list_print_history` | List the printer's recent print jobs, newest first, with status, times, durations and filament used. Returns a response ([example](#list-print-history)) |
 | `snapmaker_u1.extrude` | Push out (positive length) or pull back (negative) up to 50 mm of filament on the active tool, at 1–20 mm/s. The nozzle must be hot. Refused during a print |
 
 All services take the printer as `device_id`: the **Printer** picker in the
@@ -446,6 +468,26 @@ ready, command refused) fails with the printer's reason.
 was off when Home Assistant started): a call then fails with a "not loaded"
 error instead of "action not found". Commands that take a while, such as homing or a long macro, are given up
 to 10 minutes to finish.
+
+#### Service parameters
+
+Every service also takes `device_id` (or `config_entry_id`), as above.
+
+| Service | Parameters |
+|---|---|
+| `execute_gcode` | `script` (required): G-code, one command per line |
+| `set_bed_temperature` | `temperature` (required): 0–120 °C |
+| `set_nozzle_temperature` | `temperature` (required): 0–300 °C; `extruder_index`: 0–3 for T0–T3, default 0 |
+| `start_print` | `filename` (required): path inside the printer's gcodes folder, as `list_files` returns it |
+| `exclude_object` | `name` (required): object name, from the **Current Object** sensor's `objects` attribute |
+| `move_axis` | `axis` (required): `X`, `Y` or `Z`; `distance` (required): -300 to 300 mm, not 0 |
+| `extrude` | `length` (required): -50 to 50 mm, not 0; `speed`: 1–20 mm/s, default 5 |
+| `preheat` | `nozzle_temperature`: 0–300 °C; `bed_temperature`: 0–120 °C. Both optional; without them each spool's own temperature is used |
+| `move_file` | `filename` (required): the file to move; `new_filename` (required): its new path |
+| `delete_file` | `filename` (required) |
+| `save_timelapse` | `filename`: a video in the printer's timelapse folder, default the newest |
+| `list_files` | none |
+| `list_print_history` | `limit`: how many jobs, 1–100, default 10 |
 
 ### Diagnostics
 **Settings → Devices & Services → Snapmaker U1 → ⋮ → Download diagnostics**
@@ -696,6 +738,42 @@ totals and update when a print ends:
 
 They're there when the printer's Moonraker has its history component, which
 stock U1 firmware has.
+
+### List print history
+
+`snapmaker_u1.list_print_history` returns the jobs themselves, newest first:
+
+```yaml
+action: snapmaker_u1.list_print_history
+data:
+  device_id: <your printer's device ID>
+  limit: 5
+response_variable: history
+```
+
+```yaml
+jobs:
+  - filename: benchy.gcode
+    status: completed
+    start_time: "2026-12-19T18:02:11+00:00"
+    end_time: "2026-12-19T18:58:40+00:00"
+    print_duration: 3120
+    total_duration: 3389
+    filament_used: 4211.3
+    file_exists: true
+    job_id: "00002A"
+  - filename: cube.gcode
+    status: cancelled
+    ...
+```
+
+`status` is Moonraker's, such as `completed`, `cancelled`, `error`,
+`klippy_shutdown` or `in_progress` (still printing). Durations are in
+seconds, `filament_used` in millimetres, and times are `null` when unknown
+(a job still running has no `end_time`). Use `file_exists` to check that a
+job can be printed again with `start_print`, for example
+`filename: "{{ history.jobs[0].filename }}"`. A printer without Moonraker's
+history component answers with an error.
 
 ### Maintenance counters
 
@@ -1122,6 +1200,15 @@ a new tab, where you can view and use it.
 
 ## Installation
 
+### Requirements
+- **Home Assistant 2026.11.2 or later.** It's the version the tests run
+  against, and HACS won't offer this integration on older releases.
+- A Snapmaker U1 (stock or
+  [Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware))
+  that Home Assistant can reach on your local network. No Snapmaker account
+  or cloud connection is needed.
+- [HACS](https://hacs.xyz/) for the recommended install.
+
 ### HACS (recommended)
 1. In HACS → **Integrations** → three-dot menu → **Custom repositories**
 2. Add this repository URL, category **Integration**
@@ -1180,10 +1267,11 @@ printer or accessory.
   under the device. Going back to a version before 1.18.0 after updating
   creates a new set of entities again.
 - **Polling interval**: **Configure** on a printer entry sets how often state is
-  refreshed while the WebSocket is unavailable.
+  refreshed while the WebSocket is unavailable: 10–300 seconds, 30 by default.
 - **Refresh interval**: **Configure → Refresh interval** limits how often live
   WebSocket updates reach Home Assistant, to cut history and log growth from
-  fast-changing values. `0` (the default) passes every update through.
+  fast-changing values: 0–300 seconds. `0` (the default) passes every update
+  through.
   Klipper connection state, print state, filament sensors and the light
   always update at once. Other updates that arrive inside the interval are
   held, and the latest values are sent when the interval ends.
@@ -1316,6 +1404,9 @@ More examples elsewhere in this README:
 | PopStatus / PopKnomi not in the Add Integration menu | Update to 1.12.0 (PopStatus) or 1.13.0 (PopKnomi) or later and restart Home Assistant |
 | Sensors fill up the recorder / database | Update to 1.13.1 or later: time sensors update at most every 10 s, the ETA once a minute, and Toolhead Position is off by default. To keep a sensor out of history entirely, exclude it in the [`recorder`](https://www.home-assistant.io/integrations/recorder/) settings |
 | Temperatures show 0 after startup | Klipper may still be initialising; values update within seconds once it's ready |
+| Repair: "*printer* appeared at a new address" | The printer has an API key and announced itself at a new IP, so Home Assistant didn't follow it by itself ([details](#configuration)). Submit the repair to move it: the new address must report the same serial number and accept the key. If it says it can't read a serial number, wait until the printer has fully started and try again, or use ⋮ → Reconfigure. Give the printer a fixed IP in your router to avoid this |
+| Repair: "*printer* did not pause at layer …" | **Pause at Layer** reached its layer but the printer refused the pause or couldn't be reached, so the print carried on. Pause it by hand. Setting Pause at Layer again clears the repair ([details](#pause-at-layer)) |
+| Log warning "Error handling a WebSocket message" or "Error passing on printer data" | The integration hit something it doesn't handle, and some values may have stopped updating. Please [open an issue](https://github.com/kbaker827/ha-snapmaker-u1/issues) with the warning (it includes the details) and your [diagnostics](#diagnostics). Each distinct error is logged as a warning once; repeats go to the debug log |
 
 ---
 
@@ -1352,7 +1443,8 @@ More examples elsewhere in this README:
   `print_task_config`; CPU temperature from Moonraker's
   `notify_proc_stat_update` (CPU and memory use passed on at most every
   30 s), storage from `/server/files/get_userdata_space` (or
-  `/server/files/directory`), cloud downloads from
+  `/server/files/directory`), read again 10 s after files are added,
+  removed or moved, cloud downloads from
   `notify_file_pull_progress`, `bed_mesh`, `timelapse` and the per-toolhead
   `filament_entangle_detect e<N>_filament`
 - **Camera**: the API key is only sent to the printer's own address, not
