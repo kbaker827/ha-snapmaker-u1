@@ -181,7 +181,8 @@
       "has_error": { "name": "Error" },
       "online": { "name": "Online" },
       "popstatus_printer_link": { "name": "Printer connection" },
-      "popknomi_printer_link": { "name": "Printer connection" }
+      "popknomi_printer_link": { "name": "Printer connection" },
+      "filament_runout": { "name": "{sensor} Filament" }
     },
     "button": {
       "pause_print": { "name": "Pause Print" },

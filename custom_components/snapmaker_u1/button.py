@@ -17,6 +17,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, unique_id_prefix
+from .helpers import log_entity_error
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label
 from .maintenance import PART_FAN, extruder_key
@@ -337,7 +338,8 @@ class SnapmakerButton(SnapmakerBaseEntity, ButtonEntity):
             return True
         try:
             return bool(fn(self.coordinator))
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; stays available
+            log_entity_error(_LOGGER, self, "availability")
             return True
 
     async def async_press(self) -> None:

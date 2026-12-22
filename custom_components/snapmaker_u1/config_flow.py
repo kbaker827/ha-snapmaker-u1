@@ -30,6 +30,8 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_SERIAL,
     CONF_TEMPERATURE_UNIT,
+    CONFIG_ENTRY_MINOR_VERSION,
+    CONFIG_ENTRY_VERSION,
     DEFAULT_PORT,
     DEFAULT_REFRESH_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
@@ -135,10 +137,8 @@ def _printer_unique_id(host: str, port: int) -> str:
 class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Snapmaker U1."""
 
-    VERSION = 1
-    # 1.2: printer entity unique IDs and the device identifier use the entry
-    # ID instead of the host (see async_migrate_entry in __init__.py).
-    MINOR_VERSION = 2
+    VERSION = CONFIG_ENTRY_VERSION
+    MINOR_VERSION = CONFIG_ENTRY_MINOR_VERSION
 
     @staticmethod
     @config_entries.callback

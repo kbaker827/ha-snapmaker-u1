@@ -29,6 +29,12 @@ TEMP_UNIT_FAHRENHEIT = "fahrenheit"
 TEMP_UNIT_SYSTEM = "system"  # follow Home Assistant's unit system
 DEFAULT_TEMPERATURE_UNIT = TEMP_UNIT_CELSIUS
 
+# Config entry layout version (see async_migrate_entry in __init__.py):
+# 1.2 keys printer entity unique IDs and the device on the entry ID instead of
+# the host; 1.3 drops the space from runout sensor unique IDs.
+CONFIG_ENTRY_VERSION = 1
+CONFIG_ENTRY_MINOR_VERSION = 3
+
 DEFAULT_PORT = 80
 DEFAULT_REFRESH_INTERVAL = 0  # seconds
 DEFAULT_SCAN_INTERVAL = 30  # seconds

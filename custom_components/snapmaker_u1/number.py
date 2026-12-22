@@ -28,6 +28,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, unique_id_prefix
+from .helpers import log_entity_error
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label, chamber_object_name
 from .pause_at_layer import PauseAtLayerNumber
@@ -379,7 +380,8 @@ class SnapmakerNumberEntity(SnapmakerBaseEntity, NumberEntity):
             return None
         try:
             return self.entity_description.value_fn(self.coordinator)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; the number shows unknown
+            log_entity_error(_LOGGER, self, "value")
             return None
 
     @property
@@ -388,7 +390,8 @@ class SnapmakerNumberEntity(SnapmakerBaseEntity, NumberEntity):
             return False
         try:
             return self.entity_description.available_fn(self.coordinator)
-        except Exception:
+        except Exception:  # noqa: BLE001 - logged; stays available
+            log_entity_error(_LOGGER, self, "availability")
             return True
 
     @property
