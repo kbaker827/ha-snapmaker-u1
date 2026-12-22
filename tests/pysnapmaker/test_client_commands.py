@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from pysnapmaker import SnapmakerClient
+import pysnapmaker.client as client_module
 from pysnapmaker.client import COMMAND_TIMEOUT, REQUEST_TIMEOUT
 from pysnapmaker.models import ExtruderData
 
@@ -292,3 +293,39 @@ async def test_odd_name_of_the_running_print_does_not_block_other_deletes(client
     await client.delete_file("old.gcode")
 
     client._session.delete.assert_called_once()
+
+
+# --- failures in our own code are logged where they can be seen ----------------
+
+
+async def test_failing_data_callback_is_logged_once_with_traceback(caplog):
+    """A data callback that raised (an entity update, an event) was logged at
+    debug only, so entities silently stopped updating."""
+    client = SnapmakerClient("192.0.2.10", 80)
+    calls = []
+
+    def broken(_data):
+        raise KeyError("extruder9")
+
+    client.register_callback(broken)
+    client.register_callback(lambda data: calls.append(data))
+
+    with caplog.at_level(logging.DEBUG, logger="pysnapmaker.client"):
+        await client._notify_callbacks()
+        await client._notify_callbacks()
+
+    records = [r for r in caplog.records if "passing on printer data" in r.getMessage()]
+    assert [r.levelno for r in records] == [logging.WARNING, logging.DEBUG]
+    assert records[0].exc_info is not None
+    assert len(calls) == 2  # the other callbacks still ran
+
+
+async def test_distinct_internal_errors_stop_warning_after_the_cap(caplog):
+    client = SnapmakerClient("192.0.2.10", 80)
+
+    with caplog.at_level(logging.DEBUG, logger="pysnapmaker.client"):
+        for i in range(client_module._MAX_LOGGED_ERRORS + 5):
+            client._log_internal_error("handling a WebSocket message", ValueError(i))
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == client_module._MAX_LOGGED_ERRORS

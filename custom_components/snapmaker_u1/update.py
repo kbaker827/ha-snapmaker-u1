@@ -62,6 +62,7 @@ class SnapmakerFirmwareUpdate(SnapmakerBaseEntity, UpdateEntity):
         self._update: FirmwareUpdateInfo | None = None
         self._retries = 0
         self._cancel_retry: Callable[[], None] | None = None
+        self._check_task: asyncio.Task | None = None
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -76,12 +77,33 @@ class SnapmakerFirmwareUpdate(SnapmakerBaseEntity, UpdateEntity):
         if self._cancel_retry is not None:
             self._cancel_retry()
             self._cancel_retry = None
+        if self._check_task is not None and not self._check_task.done():
+            self._check_task.cancel()
         await super().async_will_remove_from_hass()
 
     @callback
     def _scheduled_check(self, _now=None) -> None:
+        """The first check and the regular one (a pending retry stays booked)."""
+        self._start_check()
+
+    @callback
+    def _retry_check(self, _now=None) -> None:
         self._cancel_retry = None
-        self.hass.async_create_task(self.async_check())
+        self._start_check()
+
+    @callback
+    def _start_check(self) -> None:
+        """Ask the printer, unless a check is already waiting for its answer.
+
+        The task is kept so removing the entity (a reload) cancels it: an
+        answer arriving afterwards mustn't write the state of a removed entity
+        or book retries against the old, stopped client.
+        """
+        if self._check_task is not None and not self._check_task.done():
+            return
+        self._check_task = self.coordinator.entry.async_create_background_task(
+            self.hass, self.async_check(), f"{DOMAIN} firmware update check"
+        )
 
     def _retry_if_never_answered(self) -> None:
         if self._update is not None or self._retries >= MAX_RETRIES:
@@ -90,7 +112,7 @@ class SnapmakerFirmwareUpdate(SnapmakerBaseEntity, UpdateEntity):
             return  # already waiting
         self._retries += 1
         self._cancel_retry = async_call_later(
-            self.hass, RETRY_DELAY, self._scheduled_check
+            self.hass, RETRY_DELAY, self._retry_check
         )
 
     async def async_check(self) -> None:
