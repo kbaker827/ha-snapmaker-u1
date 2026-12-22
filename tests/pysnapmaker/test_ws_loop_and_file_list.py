@@ -10,6 +10,7 @@ request: on Extended Firmware that echo turned into a busy loop (issue #28).
 """
 import asyncio
 import json
+import logging
 import time
 
 import aiohttp
@@ -127,6 +128,26 @@ async def test_junk_messages_do_not_break_the_connection(session):
 
         assert fake.connections == 1
         await client.async_stop()
+
+
+async def test_a_message_that_fails_to_parse_is_logged_once(session, caplog):
+    """A message the client can't handle used to be logged at debug only."""
+    script = ["not json", "not json", _status(heater_bed={"temperature": 43.0})]
+    async with FakeMoonraker([script]) as fake:
+        client = _client(fake, session)
+        seen = []
+        client.register_callback(lambda data: seen.append(data.heater_bed.temperature))
+
+        with caplog.at_level(logging.DEBUG, logger="pysnapmaker.client"):
+            await client.async_start()
+            await _wait_for(lambda: 43.0 in seen)
+        await client.async_stop()
+
+    records = [
+        r for r in caplog.records if "handling a WebSocket message" in r.getMessage()
+    ]
+    assert [r.levelno for r in records] == [logging.WARNING, logging.DEBUG]
+    assert records[0].exc_info is not None
 
 
 async def test_a_dropped_connection_is_retried_and_counted(session):

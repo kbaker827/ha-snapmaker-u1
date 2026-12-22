@@ -154,6 +154,8 @@ _RE_CHAMBER_FILTER = re.compile(r"^output_pin\s+\S*(filter|breath)\S*$", re.IGNO
 # "[webcam gui]" Moonraker config entry).
 _SCREEN_MIRROR_WEBCAM_TOKENS = ("gui", "screen")
 _VIDEO_EXTENSIONS = (".mp4", ".mkv", ".webm", ".avi")
+# Distinct internal errors logged as warnings before the rest go to debug
+_MAX_LOGGED_ERRORS = 20
 
 
 def _is_video(name: str) -> bool:
@@ -304,6 +306,9 @@ class SnapmakerClient:
         self._pending_requests: dict[int, asyncio.Future] = {}
         # WebSocket error messages already logged as warnings
         self._ws_errors_seen: set[str] = set()
+        # Failures of our own code (message parsing, data callbacks) already
+        # logged with a traceback; repeats go to debug
+        self._internal_errors_seen: set[str] = set()
 
         self._data = SnapmakerPrinterData()
         self._connected = False
@@ -1213,8 +1218,8 @@ class SnapmakerClient:
                 if msg.type == aiohttp.WSMsgType.TEXT:
                     try:
                         await self._handle_ws_message(json.loads(msg.data))
-                    except Exception as exc:
-                        _LOGGER.debug("Error handling WS message: %s", exc)
+                    except Exception as exc:  # noqa: BLE001 - keep reading
+                        self._log_internal_error("handling a WebSocket message", exc)
                 elif msg.type == aiohttp.WSMsgType.ERROR:
                     _LOGGER.warning("WebSocket error: %s", ws.exception())
                     break
@@ -1349,6 +1354,25 @@ class SnapmakerClient:
                 await self._notify_callbacks()
             await self.fetch_file_list()
             self._schedule_timelapse_refresh()
+
+    def _log_internal_error(self, what: str, exc: Exception) -> None:
+        """Log a failure in the integration's own code, keeping the traceback.
+
+        The WebSocket loop and the data callbacks must carry on after one
+        (a single bad message mustn't stop the updates), but a parsing bug or
+        a failing entity update used to be logged at debug only, so values
+        silently stopped updating. The first time each error is seen it is a
+        warning with the traceback; repeats (one per message) go to debug.
+        """
+        key = f"{what}: {type(exc).__name__}: {exc}"
+        if (
+            key in self._internal_errors_seen
+            or len(self._internal_errors_seen) >= _MAX_LOGGED_ERRORS
+        ):
+            _LOGGER.debug("Error %s: %s", what, exc, exc_info=True)
+            return
+        self._internal_errors_seen.add(key)
+        _LOGGER.warning("Error %s: %s", what, exc, exc_info=True)
 
     def _log_ws_error(self, msg: dict[str, Any]) -> None:
         """Log a request the printer rejected over the WebSocket.
@@ -1736,8 +1760,8 @@ class SnapmakerClient:
                     await cb(self._data)
                 else:
                     cb(self._data)
-            except Exception as exc:
-                _LOGGER.debug("Error in data callback: %s", exc)
+            except Exception as exc:  # noqa: BLE001 - other callbacks still run
+                self._log_internal_error("passing on printer data", exc)
 
     # ------------------------------------------------------------------
     # HTTP helpers

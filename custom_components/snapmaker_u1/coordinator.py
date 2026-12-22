@@ -79,6 +79,8 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
         super().__init__(
             hass,
             _LOGGER,
+            # Explicitly: Home Assistant deprecates finding it from context
+            config_entry=entry,
             name=DOMAIN,
             update_interval=scan_interval,
         )

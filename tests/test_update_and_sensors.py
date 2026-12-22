@@ -24,6 +24,9 @@ def coordinator():
     coordinator.entry.entry_id = "entry1"
     coordinator.data.product_firmware_version = "1.0.0"
     coordinator.client.check_firmware_update = AsyncMock()
+    coordinator.entry.async_create_background_task = (
+        lambda hass, coro, name: coro.close()
+    )
     return coordinator
 
 
@@ -98,7 +101,7 @@ async def test_retries_stop_after_the_limit(update, coordinator):
     with patch.object(update_module, "async_call_later") as call_later:
         for _ in range(update_module.MAX_RETRIES + 3):
             await update.async_check()
-            update._scheduled_check()  # the retry fires
+            update._retry_check()  # the retry fires
 
     assert call_later.call_count == update_module.MAX_RETRIES
 
@@ -111,6 +114,50 @@ async def test_no_retry_once_answered(update, coordinator):
         await update.async_check()
 
     call_later.assert_not_called()
+
+
+async def test_regular_check_keeps_a_pending_retry_cancellable(update, coordinator):
+    """The 6-hourly check used to drop the retry's handle, so removing the
+    entity (a reload) left the retry running against the old client."""
+    coordinator.client.check_firmware_update.side_effect = ConnectionError("booting")
+    cancel = MagicMock()
+    with patch.object(update_module, "async_call_later", return_value=cancel):
+        await update.async_check()  # books a retry
+    update._scheduled_check()  # the regular interval fires meanwhile
+    await update.async_will_remove_from_hass()
+
+    cancel.assert_called_once()
+
+
+async def test_removal_cancels_a_check_in_flight(coordinator):
+    entity = SnapmakerFirmwareUpdate(coordinator)
+    entity.hass = MagicMock()
+    entity.async_write_ha_state = MagicMock()
+    answered = asyncio.Event()
+
+    async def slow_check():
+        await answered.wait()
+        return FirmwareUpdateInfo("1.2.0")
+
+    coordinator.client.check_firmware_update = slow_check
+    tasks = []
+
+    def background(hass, coro, name):
+        task = asyncio.ensure_future(coro)
+        tasks.append(task)
+        return task
+
+    coordinator.entry.async_create_background_task = background
+    entity._scheduled_check()
+    entity._scheduled_check()  # already asking: no second request
+    assert len(tasks) == 1
+    await asyncio.sleep(0)
+    await entity.async_will_remove_from_hass()
+    answered.set()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert tasks[0].cancelled()
+    entity.async_write_ha_state.assert_not_called()
 
 
 # --- history sensors -------------------------------------------------------------
