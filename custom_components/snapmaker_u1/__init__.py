@@ -106,6 +106,7 @@ SERVICE_SAVE_TIMELAPSE = "save_timelapse"
 SERVICE_MOVE_FILE = "move_file"
 SERVICE_PREHEAT = "preheat"
 SERVICE_LIST_FILES = "list_files"
+SERVICE_LIST_PRINT_HISTORY = "list_print_history"
 
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 ATTR_DEVICE_ID = "device_id"
@@ -187,6 +188,15 @@ PREHEAT_SCHEMA = _printer_schema(
     }
 )
 LIST_FILES_SCHEMA = _printer_schema({})
+# Moonraker caps a history page at 100 jobs
+MAX_HISTORY_JOBS = 100
+LIST_PRINT_HISTORY_SCHEMA = _printer_schema(
+    {
+        vol.Optional("limit", default=10): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=MAX_HISTORY_JOBS)
+        ),
+    }
+)
 
 
 def _printer_entry_id(hass: HomeAssistant, call: ServiceCall) -> str:
@@ -288,6 +298,46 @@ def _file_entry(item: Any) -> dict[str, Any] | None:
     if isinstance(modified, (int, float)):
         entry["modified"] = dt_util.utc_from_timestamp(modified).isoformat()
     return entry
+
+
+def _iso_time(value: Any) -> str | None:
+    """A Unix timestamp from Moonraker as ISO 8601 (None when unset)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return dt_util.utc_from_timestamp(value).isoformat()
+
+
+def _seconds(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return round(value)
+
+
+def _job_entry(job: Any) -> dict[str, Any] | None:
+    """One print job for the list_print_history response (None for junk)."""
+    if not isinstance(job, dict):
+        return None
+    filename = job.get("filename")
+    if not isinstance(filename, str) or not filename:
+        return None
+    filament = job.get("filament_used")
+    return {
+        "filename": filename,
+        # completed, cancelled, error, klippy_shutdown, in_progress, ...
+        "status": str(job.get("status") or "unknown"),
+        "start_time": _iso_time(job.get("start_time")),
+        "end_time": _iso_time(job.get("end_time")),
+        "print_duration": _seconds(job.get("print_duration")),
+        "total_duration": _seconds(job.get("total_duration")),
+        "filament_used": (
+            round(filament, 1)
+            if isinstance(filament, (int, float)) and not isinstance(filament, bool)
+            else None
+        ),
+        # Whether the G-code is still on the printer, to print it again
+        "file_exists": bool(job.get("exists", False)),
+        "job_id": str(job.get("job_id") or "") or None,
+    }
 
 
 def _register_services(hass: HomeAssistant) -> None:
@@ -407,6 +457,14 @@ def _register_services(hass: HomeAssistant) -> None:
         files.sort(key=lambda f: f.get("modified") or "", reverse=True)
         return {"files": files}
 
+    async def handle_list_print_history(call: ServiceCall) -> ServiceResponse:
+        """The printer's most recent print jobs, newest first."""
+        client = _get_client(hass, call)
+        if not client.has_history:
+            raise translated_error(ServiceValidationError, "history_unavailable")
+        jobs = await _run_command(client.list_history(call.data["limit"]))
+        return {"jobs": [j for j in map(_job_entry, jobs or []) if j is not None]}
+
     hass.services.async_register(DOMAIN, SERVICE_MOVE_FILE, handle_move_file, MOVE_FILE_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_PREHEAT, handle_preheat, PREHEAT_SCHEMA)
     hass.services.async_register(
@@ -421,6 +479,13 @@ def _register_services(hass: HomeAssistant) -> None:
         SERVICE_LIST_FILES,
         handle_list_files,
         LIST_FILES_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LIST_PRINT_HISTORY,
+        handle_list_print_history,
+        LIST_PRINT_HISTORY_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
 

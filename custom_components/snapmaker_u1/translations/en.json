@@ -500,6 +500,24 @@
           "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
         }
       }
+    },
+    "list_print_history": {
+      "name": "List print history",
+      "description": "List the printer's most recent print jobs, newest first, with how each one ended, when it ran, how long it took and the filament it used. Needs Moonraker's history component (on by default on the U1).",
+      "fields": {
+        "device_id": {
+          "name": "Printer",
+          "description": "The Snapmaker U1 printer."
+        },
+        "config_entry_id": {
+          "name": "Config Entry",
+          "description": "The printer's config entry ID, instead of Printer. Kept for existing automations and scripts."
+        },
+        "limit": {
+          "name": "Number of jobs",
+          "description": "How many of the most recent jobs to return (1–100)."
+        }
+      }
     }
   },
   "issues": {
@@ -529,6 +547,9 @@
     }
   },
   "exceptions": {
+    "history_unavailable": {
+      "message": "This printer keeps no print history: Moonraker's history component isn't loaded."
+    },
     "not_loaded": {
       "message": "The Snapmaker U1 with config entry ID {entry_id} is not loaded: check that it exists, and that the printer is on and reachable."
     },

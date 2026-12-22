@@ -85,6 +85,7 @@ async def test_services_exist_before_any_printer_loads():
         "move_file",
         "preheat",
         "list_files",
+        "list_print_history",
     }
 
 
