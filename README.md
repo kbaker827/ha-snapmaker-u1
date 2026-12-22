@@ -2,6 +2,8 @@
 
 # ha-snapmaker-u1
 
+[![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/goofoo)
+
 > A Home Assistant custom integration for the **Snapmaker U1** 3D printer,
 > inspired by [ha-bambulab](https://github.com/greghesp/ha-bambulab).
 > Live status, temperatures, loaded filament colours, camera, print controls,
