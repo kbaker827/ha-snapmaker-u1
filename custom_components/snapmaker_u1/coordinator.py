@@ -10,6 +10,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -26,6 +28,7 @@ from .const import (
     DOMAIN,
     MANUFACTURER,
     MODEL,
+    pause_failed_issue_id,
     printer_device_identifier,
 )
 from .helpers import schedule_entry_reload
@@ -34,6 +37,7 @@ from .maintenance import MaintenanceTracker
 from .pysnapmaker.const import (
     EVENT_FIRST_LAYER_COMPLETE,
     EVENT_FIRST_LAYER_STARTED,
+    EVENT_PAUSE_AT_LAYER_FAILED,
     PRINT_STATE_EVENTS,
     STATE_CANCELLED,
     STATE_COMPLETE,
@@ -108,6 +112,9 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
             host=host,
             port=port,
             api_key=api_key,
+            # Home Assistant's shared session: no session of our own per
+            # printer (or per retry) to open and remember to close.
+            session=async_get_clientsession(self.hass),
             refresh_interval=refresh_interval,
         )
 
@@ -253,19 +260,61 @@ class SnapmakerDataUpdateCoordinator(DataUpdateCoordinator[SnapmakerPrinterData]
     async def _async_pause_at_layer(self, layer: int) -> None:
         """Pause the print that just reached the chosen layer, then turn it off.
 
-        One pause per setting: the number goes back to 0 so the next print,
-        or resuming this one, doesn't pause again.
+        One pause per setting: once the printer accepts the pause, the number
+        goes back to 0 so the next print, or resuming this one, doesn't pause
+        again. A pause the printer refused (or never received) is reported:
+        the print carries on past the colour-swap layer, so a log line alone
+        is easily missed. The setting is kept so the number still shows which
+        layer was meant to pause.
         """
-        self.pause_at_layer = 0
-        self.async_update_listeners()
         if self._client is None:
+            self._report_pause_failure(layer, "the printer isn't connected")
             return
         try:
             await self._client.pause_print()
-        except Exception as exc:  # noqa: BLE001 - logged; nothing else to do
-            _LOGGER.error("Could not pause the print at layer %s: %s", layer, exc)
+        except Exception as exc:  # noqa: BLE001 - reported below
+            self._report_pause_failure(layer, str(exc) or type(exc).__name__)
             return
+        if self.pause_at_layer == layer:
+            self.pause_at_layer = 0
+        self.async_update_listeners()
+        ir.async_delete_issue(self.hass, DOMAIN, pause_failed_issue_id(self.entry))
         _LOGGER.info("Paused the print at layer %s, as asked", layer)
+
+    def _report_pause_failure(self, layer: int, reason: str) -> None:
+        """Tell the user the print did not pause: log, repair issue and event."""
+        _LOGGER.error(
+            "Could not pause the print on %s at layer %s: %s. The print is "
+            "carrying on; pause it by hand",
+            self.printer_name,
+            layer,
+            reason,
+        )
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            pause_failed_issue_id(self.entry),
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="pause_at_layer_failed",
+            translation_placeholders={
+                "printer": self.printer_name,
+                "layer": str(layer),
+                "error": reason,
+            },
+        )
+        event_data: dict[str, Any] = {
+            "entry_id": self.entry.entry_id,
+            "layer": layer,
+            "error": reason,
+        }
+        device = dr.async_get(self.hass).async_get_device(
+            identifiers={printer_device_identifier(self.entry)}
+        )
+        if device:
+            event_data["device_id"] = device.id
+        self.hass.bus.async_fire(EVENT_PAUSE_AT_LAYER_FAILED, event_data)
 
     def _fire_event(self, event_name: str, data: SnapmakerPrinterData) -> None:
         """Fire one of the integration's events for this printer."""

@@ -44,6 +44,8 @@ EVENT_PRINT_CANCELLED = "snapmaker_u1_print_cancelled"
 EVENT_FIRST_LAYER_STARTED = "snapmaker_u1_first_layer_started"
 # The first layer is down (the second one started)
 EVENT_FIRST_LAYER_COMPLETE = "snapmaker_u1_first_layer_complete"
+# Pause at Layer reached its layer but the printer did not pause
+EVENT_PAUSE_AT_LAYER_FAILED = "snapmaker_u1_pause_at_layer_failed"
 
 # Map Moonraker print state → HA event suffix (only states that trigger events)
 PRINT_STATE_EVENTS: dict[str, str] = {

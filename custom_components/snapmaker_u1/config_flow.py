@@ -278,7 +278,9 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             return False
         port = entry.data.get(CONF_PORT, DEFAULT_PORT)
-        reported = await SnapmakerClient.async_read_serial(host, port)
+        reported = await SnapmakerClient.async_read_serial(
+            host, port, session=async_get_clientsession(self.hass)
+        )
         if reported != serial:
             _LOGGER.debug(
                 "%s announced serial %s but reports %s; not following",
@@ -315,7 +317,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             api_key = user_input.get(CONF_API_KEY, "").strip() or None
             result = await SnapmakerClient.async_check_connection(
-                host, DEFAULT_PORT, api_key
+                host, DEFAULT_PORT, api_key, session=async_get_clientsession(self.hass)
             )
             if result == CONNECTION_OK:
                 data = {CONF_HOST: host, CONF_PORT: DEFAULT_PORT, CONF_API_KEY: api_key}
@@ -344,7 +346,9 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             api_key = user_input.get(CONF_API_KEY, "").strip() or None
 
             # Test connectivity before saving
-            result = await SnapmakerClient.async_check_connection(host, port, api_key)
+            result = await SnapmakerClient.async_check_connection(
+                host, port, api_key, session=async_get_clientsession(self.hass)
+            )
             if result == CONNECTION_OK:
                 await self.async_set_unique_id(_printer_unique_id(host, port))
                 self._abort_if_unique_id_configured()
@@ -388,7 +392,9 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 for e in self.hass.config_entries.async_entries(DOMAIN)
             ):
                 return self.async_abort(reason="already_configured")
-            result = await SnapmakerClient.async_check_connection(host, port, api_key)
+            result = await SnapmakerClient.async_check_connection(
+                host, port, api_key, session=async_get_clientsession(self.hass)
+            )
             if result == CONNECTION_OK:
                 updates: dict[str, Any] = {"unique_id": unique_id}
                 old_host = entry.data.get(CONF_HOST)
@@ -466,7 +472,9 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input is not None:
             api_key = user_input.get(CONF_API_KEY, "").strip() or None
-            result = await SnapmakerClient.async_check_connection(host, port, api_key)
+            result = await SnapmakerClient.async_check_connection(
+                host, port, api_key, session=async_get_clientsession(self.hass)
+            )
             if result == CONNECTION_OK:
                 return self._async_update_and_finish(
                     entry,

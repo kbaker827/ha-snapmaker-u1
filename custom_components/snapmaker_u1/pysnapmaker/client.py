@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import inspect
 import json
@@ -2408,13 +2409,39 @@ class SnapmakerClient:
 
     @classmethod
     async def test_connection(
-        cls, host: str, port: int = 80, api_key: str | None = None
+        cls,
+        host: str,
+        port: int = 80,
+        api_key: str | None = None,
+        session: aiohttp.ClientSession | None = None,
     ) -> bool:
         """Return True if the Moonraker API is reachable and accepts the key."""
-        return await cls.async_check_connection(host, port, api_key) == CONNECTION_OK
+        result = await cls.async_check_connection(host, port, api_key, session=session)
+        return result == CONNECTION_OK
+
+    @staticmethod
+    @contextlib.asynccontextmanager
+    async def _session_for(
+        session: aiohttp.ClientSession | None,
+    ) -> AsyncIterator[aiohttp.ClientSession]:
+        """The caller's session (Home Assistant's shared one), else a short-lived one.
+
+        Home Assistant passes its shared session, which must not be closed here;
+        the throwaway session is only for use outside Home Assistant.
+        """
+        if session is not None:
+            yield session
+            return
+        async with aiohttp.ClientSession() as own:
+            yield own
 
     @classmethod
-    async def async_read_serial(cls, host: str, port: int = 80) -> str | None:
+    async def async_read_serial(
+        cls,
+        host: str,
+        port: int = 80,
+        session: aiohttp.ClientSession | None = None,
+    ) -> str | None:
         """The serial number a printer reports, asked without an API key.
 
         Used before following a printer to a new address: nothing secret is
@@ -2422,8 +2449,8 @@ class SnapmakerClient:
         """
         base = printer_url(host, port)
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
+            async with cls._session_for(session) as http:
+                async with http.get(
                     f"{base}{ENDPOINT_MACHINE_SYSTEM_INFO}",
                     timeout=aiohttp.ClientTimeout(total=8),
                 ) as resp:
@@ -2437,7 +2464,11 @@ class SnapmakerClient:
 
     @classmethod
     async def async_check_connection(
-        cls, host: str, port: int = 80, api_key: str | None = None
+        cls,
+        host: str,
+        port: int = 80,
+        api_key: str | None = None,
+        session: aiohttp.ClientSession | None = None,
     ) -> str:
         """Return CONNECTION_OK, CONNECTION_INVALID_AUTH or CONNECTION_CANNOT_CONNECT."""
         base = printer_url(host, port)
@@ -2445,8 +2476,8 @@ class SnapmakerClient:
         if api_key:
             headers["X-Api-Key"] = api_key
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
+            async with cls._session_for(session) as http:
+                async with http.get(
                     f"{base}{ENDPOINT_SERVER_INFO}",
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=8),

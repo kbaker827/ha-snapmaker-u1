@@ -200,3 +200,17 @@ async def test_shutdown_stops_the_tick(coordinator):
 
     unsub.assert_called_once()
     coordinator.maintenance.async_save_now.assert_awaited_once()
+
+
+# --- shared aiohttp session ------------------------------------------------------
+
+
+async def test_client_uses_home_assistants_shared_session(coordinator, shared_session):
+    client = MagicMock(async_init=AsyncMock(return_value=True), async_start=AsyncMock())
+    client.data = _data("standby")
+    with patch.object(
+        coordinator_module, "SnapmakerClient", return_value=client
+    ) as client_cls, patch.object(coordinator_module, "async_track_time_interval"):
+        await SnapmakerDataUpdateCoordinator.async_setup(coordinator)
+
+    assert client_cls.call_args.kwargs["session"] is shared_session

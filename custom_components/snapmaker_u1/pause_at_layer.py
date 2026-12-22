@@ -2,7 +2,9 @@
 
 Handy for a colour swap, or for dropping a magnet or nut into a print. The
 coordinator watches the layer counter and pauses the print when it reaches
-the layer set here, then sets this back to 0 (off). Needs a slicer that
+the layer set here, then sets this back to 0 (off). If the printer does not
+pause, the setting stays, and a repair issue and the
+snapmaker_u1_pause_at_layer_failed event say so. Needs a slicer that
 reports layers (SET_PRINT_STATS_INFO, as the U1 profiles do).
 """
 from __future__ import annotations
@@ -10,8 +12,9 @@ from __future__ import annotations
 from homeassistant.components.number import NumberMode, RestoreNumber
 from homeassistant.const import EntityCategory
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 
-from .const import unique_id_prefix
+from .const import DOMAIN, pause_failed_issue_id, unique_id_prefix
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .pysnapmaker.const import STATE_PAUSED, STATE_PRINTING
 from .sensor import SnapmakerBaseEntity
@@ -84,4 +87,8 @@ class PauseAtLayerNumber(SnapmakerBaseEntity, RestoreNumber):
                     f"The print is already at layer {current}: pick a later layer"
                 )
         self.coordinator.pause_at_layer = layer
+        # A new setting answers an earlier "the print did not pause" issue.
+        ir.async_delete_issue(
+            self.hass, DOMAIN, pause_failed_issue_id(self.coordinator.entry)
+        )
         self.async_write_ha_state()

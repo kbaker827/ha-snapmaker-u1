@@ -23,6 +23,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
@@ -39,6 +40,7 @@ from .const import (
     TEMP_UNIT_FAHRENHEIT,
     is_accessory_entry,
     is_popknomi_entry,
+    pause_failed_issue_id,
     printer_device_identifier,
     unique_id_prefix,
 )
@@ -591,5 +593,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     ]
     if not is_accessory_entry(entry):
         await async_remove_counters(hass, entry.entry_id)
+        ir.async_delete_issue(hass, DOMAIN, pause_failed_issue_id(entry))
     if not others:
         await async_remove_lovelace_resource(hass)

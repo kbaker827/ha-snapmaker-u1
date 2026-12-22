@@ -126,3 +126,53 @@ async def test_test_connection_still_returns_bool(server_factory):
 
     assert await SnapmakerClient.test_connection("127.0.0.1", ok.port) is True
     assert await SnapmakerClient.test_connection("127.0.0.1", bad.port) is False
+
+
+# --- Home Assistant's shared session ---------------------------------------------
+
+
+async def test_check_connection_uses_and_keeps_the_given_session(server_factory):
+    server = await server_factory(200)
+    async with aiohttp.ClientSession() as session:
+        result = await SnapmakerClient.async_check_connection(
+            "127.0.0.1", server.port, "key", session=session
+        )
+
+        assert result == CONNECTION_OK
+        # Home Assistant's shared session must stay open for everyone else
+        assert not session.closed
+
+
+async def test_read_serial_uses_and_keeps_the_given_session():
+    async def system_info(_request):
+        return web.json_response(
+            {"result": {"system_info": {"product_info": {"serial_number": " u1abc "}}}}
+        )
+
+    app = web.Application()
+    app.router.add_get("/machine/system_info", system_info)
+    server = TestServer(app, host="127.0.0.1")
+    await server.start_server()
+    try:
+        async with aiohttp.ClientSession() as session:
+            serial = await SnapmakerClient.async_read_serial(
+                "127.0.0.1", server.port, session=session
+            )
+            assert not session.closed
+    finally:
+        await server.close()
+
+    assert serial == "U1ABC"
+
+
+async def test_client_given_a_session_never_opens_or_closes_one(server_factory):
+    server = await server_factory(500)  # setup fails part-way
+    async with aiohttp.ClientSession() as session:
+        client = SnapmakerClient("127.0.0.1", server.port, session=session)
+
+        assert await client.async_init() is False
+        assert client._session is session
+        assert not session.closed
+
+        await client.async_stop()
+        assert not session.closed

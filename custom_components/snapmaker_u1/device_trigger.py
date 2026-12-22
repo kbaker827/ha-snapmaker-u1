@@ -1,6 +1,6 @@
 """Device automation triggers for the Snapmaker U1 integration.
 
-Registers seven triggers so users can create HA automations based on
+Registers eight triggers so users can create HA automations based on
 print-state transitions without having to listen to raw event bus events.
 
 Trigger types (appear in the Automations UI under the device):
@@ -11,6 +11,7 @@ Trigger types (appear in the Automations UI under the device):
   - print_cancelled
   - first_layer_started (heating and probing done, printing has begun)
   - first_layer_complete
+  - pause_at_layer_failed (Pause at Layer reached its layer, the printer didn't pause)
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from .const import DOMAIN
 from .pysnapmaker.const import (
     EVENT_FIRST_LAYER_COMPLETE,
     EVENT_FIRST_LAYER_STARTED,
+    EVENT_PAUSE_AT_LAYER_FAILED,
     EVENT_PRINT_CANCELLED,
     EVENT_PRINT_COMPLETE,
     EVENT_PRINT_FAILED,
@@ -43,6 +45,7 @@ _TRIGGER_EVENT_MAP: dict[str, str] = {
     "print_cancelled": EVENT_PRINT_CANCELLED,
     "first_layer_started": EVENT_FIRST_LAYER_STARTED,
     "first_layer_complete": EVENT_FIRST_LAYER_COMPLETE,
+    "pause_at_layer_failed": EVENT_PAUSE_AT_LAYER_FAILED,
 }
 
 TRIGGER_SCHEMA = DEVICE_TRIGGER_BASE_SCHEMA.extend(

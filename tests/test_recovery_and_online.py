@@ -70,7 +70,7 @@ def test_normalize_address(typed, port, expected):
     assert normalize_address(typed, port) == expected
 
 
-async def test_printer_step_accepts_a_pasted_url():
+async def test_printer_step_accepts_a_pasted_url(shared_session):
     flow = SnapmakerConfigFlow()
     flow.hass = MagicMock()
     flow.hass.config_entries.async_entries.return_value = []
@@ -84,7 +84,7 @@ async def test_printer_step_accepts_a_pasted_url():
             {CONF_HOST: "http://192.0.2.10:7125/", CONF_PORT: 80, "api_key": ""}
         )
 
-    check.assert_awaited_once_with("192.0.2.10", 7125, None)
+    check.assert_awaited_once_with("192.0.2.10", 7125, None, session=shared_session)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_HOST] == "192.0.2.10"
     assert result["data"][CONF_PORT] == 7125

@@ -45,6 +45,15 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.28.1](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.28.1)
+
+- **Pause at Layer** no longer fails silently: when the printer doesn't accept
+  the pause, a repair issue appears, the new `snapmaker_u1_pause_at_layer_failed`
+  event (and **Pause at layer failed** device trigger) fires, and the number
+  keeps its layer instead of going back to 0 as if it had paused.
+- The integration uses Home Assistant's shared HTTP session instead of opening
+  its own for every printer and every connection check.
+
 ### [1.28.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.28.0)
 
 - New **Preheat** button and service: heats the bed and every nozzle with
@@ -359,6 +368,11 @@ refused while a print runs or is paused.
   to swap filament or drop in a magnet or nut. Resume from the printer or with
   the Resume button.
 - It pauses once, then goes back to 0 (off), so resuming doesn't pause again.
+  If the printer doesn't accept the pause (it's busy, disconnected, or Klipper
+  errored), the print carries on: Home Assistant raises a repair issue, fires
+  `snapmaker_u1_pause_at_layer_failed` (also the **Pause at layer failed**
+  device trigger) and keeps the layer in the number. Setting the number again
+  clears the issue.
   It also goes back to 0 when the print ends before reaching the layer, so it
   never pauses the next print by surprise.
   Set it before the print or during it; a layer the print has already passed
@@ -1117,8 +1131,8 @@ retrying the connection forever (1.17.0 and later).
 
 Device triggers are available under the printer's device: **Print started**,
 **Print complete**, **Print failed**, **Print paused**, **Print cancelled**,
-**First layer started** and **First layer complete**. The same moments fire
-these events:
+**First layer started**, **First layer complete** and **Pause at layer
+failed**. The same moments fire these events:
 
 | Event | When |
 |---|---|
@@ -1129,6 +1143,7 @@ these events:
 | `snapmaker_u1_print_cancelled` | A print is cancelled |
 | `snapmaker_u1_first_layer_started` | Heating and probing are done and the first layer is being printed |
 | `snapmaker_u1_first_layer_complete` | The first layer is down (the second layer started); a good time to check the camera |
+| `snapmaker_u1_pause_at_layer_failed` | **Pause at Layer** reached its layer but the printer did not pause; carries `entry_id`, `device_id`, `layer` and `error` only |
 
 Each event carries the printer's `entry_id` and `device_id`, the `state`,
 `filename`, `print_duration` and `total_duration` (seconds), `filament_used`
