@@ -335,6 +335,13 @@ class SnapmakerClient:
         self._objects_changed_callbacks: list[Callable] = []
         self._disconnect_callbacks: list[Callable] = []
         self._ws_connected_once = False
+        # For diagnostics: WebSocket connections that dropped and were retried,
+        # the last reason, and when (time.time()); every Klipper object seen.
+        self._ws_reconnects = 0
+        self._last_ws_error: str | None = None
+        self._last_ws_error_at: float | None = None
+        self._last_ws_connected_at: float | None = None
+        self._klipper_objects: list[str] = []
         # Set once a WebSocket connection is up and subscribed.
         self._ws_session_established = False
         self._file_list_fetched_at: float | None = None
@@ -429,6 +436,38 @@ class SnapmakerClient:
     def webcam_info(self) -> dict[str, Any] | None:
         """Raw Moonraker entry of the discovered webcam, if any."""
         return self._webcam_info
+
+    @property
+    def connection_stats(self) -> dict[str, Any]:
+        """WebSocket health for diagnostics (times are Unix timestamps)."""
+        return {
+            "websocket_connected": self._connected,
+            "connected_once": self._ws_connected_once,
+            "reconnect_count": self._ws_reconnects,
+            "last_error": self._last_ws_error,
+            "last_error_at": self._last_ws_error_at,
+            "last_connected_at": self._last_ws_connected_at,
+        }
+
+    @property
+    def moonraker_components(self) -> list[str]:
+        """Moonraker components loaded on the printer (from /server/info)."""
+        return sorted(self._components)
+
+    @property
+    def klipper_objects(self) -> dict[str, Any]:
+        """The printer's Klipper objects, and the ones the integration uses."""
+        return {
+            "all": list(self._klipper_objects),
+            "filament_sensors": list(self._filament_sensor_keys),
+            "temperature_sensors": list(self._temp_sensor_keys),
+            "chamber_heaters": list(self._chamber_heater_keys),
+            "chamber_filters": list(self._chamber_filter_keys),
+            "chamber_devices": list(self._chamber_device_keys),
+            "snapmaker": sorted(self._snapmaker_objects),
+            "exclude_object": self._has_exclude_object,
+            "purifier": self._has_purifier,
+        }
 
     def resolve_url(self, url: str) -> str:
         """Turn a Moonraker-provided URL into one reachable from Home Assistant.
@@ -586,6 +625,7 @@ class SnapmakerClient:
         try:
             data = await self._get(ENDPOINT_PRINTER_OBJECTS_LIST)
             objects: list[str] = data.get("result", {}).get("objects", [])
+            self._klipper_objects = sorted(o for o in objects if isinstance(o, str))
             self._filament_sensor_keys = [
                 o for o in objects if _RE_FILAMENT_SENSOR.match(o)
             ]
@@ -1126,6 +1166,9 @@ class SnapmakerClient:
             self._on_disconnected()
             if not self._should_reconnect:
                 break
+            self._ws_reconnects += 1
+            self._last_ws_error = reason
+            self._last_ws_error_at = time.time()
             # Back off only while connecting keeps failing; a connection that
             # was up starts again from the shortest delay. Always wait, so a
             # printer that accepts and immediately closes the socket can't
@@ -1152,6 +1195,7 @@ class SnapmakerClient:
         ) as ws:
             self._ws = ws
             self._connected = True
+            self._last_ws_connected_at = time.time()
             _LOGGER.info("Snapmaker U1 WebSocket connected (%s)", self.host)
 
             await self._subscribe_objects()

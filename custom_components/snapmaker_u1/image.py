@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import aiohttp
 from homeassistant.components.image import ImageEntity
@@ -20,6 +21,10 @@ from .sensor import SnapmakerBaseEntity
 
 _LOGGER = logging.getLogger(__name__)
 
+# After a failed preview download, wait this long (seconds) before asking the
+# printer again: the frontend requests the image on every dashboard load.
+PREVIEW_RETRY_DELAY = 60
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -36,7 +41,10 @@ class SnapmakerPrintPreview(SnapmakerBaseEntity, ImageEntity):
     """Thumbnail embedded by the slicer in the current (or last) G-code file.
 
     The image is fetched from Moonraker when first requested and cached until
-    the file name changes. With no file, there is no image.
+    the file name changes. With no file, there is no image. A file without a
+    thumbnail is remembered as such, and a failed download isn't retried for
+    PREVIEW_RETRY_DELAY, so a dashboard doesn't make the printer look the file
+    up again on every load.
     """
 
     _attr_translation_key = "print_preview"
@@ -50,6 +58,10 @@ class SnapmakerPrintPreview(SnapmakerBaseEntity, ImageEntity):
         self._attr_unique_id = f"{unique_id_prefix(coordinator.entry)}print_preview"
         self._filename: str | None = None
         self._image: bytes | None = None
+        # The current file has no thumbnail (until the file changes)
+        self._no_preview = False
+        # time.monotonic() before which a failed download isn't retried
+        self._retry_at = 0.0
         self._print_state: str | None = None
         self._track_filename()
 
@@ -81,6 +93,8 @@ class SnapmakerPrintPreview(SnapmakerBaseEntity, ImageEntity):
             return
         self._filename = filename
         self._image = None
+        self._no_preview = False
+        self._retry_at = 0.0
         self._attr_image_last_updated = dt_util.utcnow()
 
     async def async_image(self) -> bytes | None:
@@ -88,6 +102,8 @@ class SnapmakerPrintPreview(SnapmakerBaseEntity, ImageEntity):
         client = self.coordinator.client
         if self._image is not None or not filename or client is None:
             return self._image
+        if self._no_preview or time.monotonic() < self._retry_at:
+            return None
         try:
             result = await client.fetch_thumbnail(filename)
         except (
@@ -96,9 +112,19 @@ class SnapmakerPrintPreview(SnapmakerBaseEntity, ImageEntity):
             ValueError,
             SnapmakerAuthError,
         ) as exc:
-            _LOGGER.debug("No preview for %s: %s", filename, exc)
+            _LOGGER.debug(
+                "No preview for %s: %s; trying again in %ss",
+                filename,
+                exc,
+                PREVIEW_RETRY_DELAY,
+            )
+            if filename == self._filename:
+                self._retry_at = time.monotonic() + PREVIEW_RETRY_DELAY
             return None
-        if result is None or filename != self._filename:
+        if filename != self._filename:
+            return None  # a different file was loaded meanwhile
+        if result is None:
+            self._no_preview = True
             return None
         self._image, self._attr_content_type = result
         return self._image
