@@ -80,7 +80,8 @@
     "error": {
       "cannot_connect": "Unable to connect to the printer. Please check the IP address and that the printer is powered on and on the same network.",
       "accessory_cannot_connect": "Can't reach the device at that address. Check it's powered on and on the same network (open its address in a browser to test).",
-      "invalid_auth": "The printer rejected the API key. Check the key in Moonraker, or leave it blank if Home Assistant is a trusted client."
+      "invalid_auth": "The printer rejected the API key. Check the key in Moonraker, or leave it blank if Home Assistant is a trusted client.",
+      "wrong_printer": "A different printer (another serial number) answers at that address. To add that printer, use Add Entry instead."
     },
     "abort": {
       "already_configured": "This device is already configured.",
@@ -423,6 +424,26 @@
     "pause_at_layer_failed": {
       "title": "{printer} did not pause at layer {layer}",
       "description": "Pause at Layer reached layer {layer}, but the printer did not accept the pause command ({error}). The print is carrying on: pause it by hand if you still need to swap filament or add an insert.\n\nSetting Pause at Layer again clears this message."
+    },
+    "printer_moved": {
+      "title": "{printer} appeared at a new address",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Move {printer} to {new_host}?",
+            "description": "{printer} announced itself at **{new_host}**, but is set up at **{old_host}**. Because it uses an API key, Home Assistant doesn't follow it on its own: anything on the network could announce the printer's serial number and receive the key.\n\nIf {new_host} is your printer (for example, your router gave it a new address), submit to move it there. Home Assistant first checks that {new_host} reports the same serial number and accepts the API key. If you didn't expect this, ignore it, or use Reconfigure on the printer instead."
+          }
+        },
+        "error": {
+          "cannot_connect": "Can't reach the printer at the new address.",
+          "invalid_auth": "The printer at the new address rejected the API key. Use Reconfigure on the printer to enter its address and key.",
+          "wrong_printer": "The device at the new address reports a different serial number, so it isn't this printer.",
+          "serial_unavailable": "Couldn't read a serial number from the device at the new address, so it can't be confirmed as this printer. Nothing was changed. Try again once the printer is fully started, or use Reconfigure on the printer."
+        },
+        "abort": {
+          "entry_removed": "This printer has been removed from Home Assistant."
+        }
+      }
     }
   }
 }

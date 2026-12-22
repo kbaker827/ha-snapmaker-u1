@@ -77,7 +77,8 @@ async def test_new_printer_asks_to_confirm(flow):
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "zeroconf_confirm"
     assert result["description_placeholders"] == {"name": "Workshop", "host": "192.0.2.30"}
-    flow.async_set_unique_id.assert_awaited_once_with("snapmaker_u1_192.0.2.30_80")
+    # Keyed on the serial number, not the address (1.29)
+    flow.async_set_unique_id.assert_awaited_once_with("U1ABC123")
     assert flow.context["title_placeholders"] == {"name": "Workshop (192.0.2.30)"}
 
 
@@ -117,7 +118,7 @@ async def test_known_printer_at_new_address_is_followed(flow, shared_session):
     flow.hass.config_entries.async_update_entry.assert_called_once_with(
         entry,
         data={**entry.data, CONF_HOST: "192.0.2.30"},
-        unique_id="snapmaker_u1_192.0.2.30_80",
+        unique_id="U1ABC123",
         title="Snapmaker U1 (192.0.2.30)",
     )
 
@@ -140,7 +141,7 @@ async def test_same_address_learns_the_serial(flow):
 
     assert result["reason"] == "already_configured"
     flow.hass.config_entries.async_update_entry.assert_called_once_with(
-        entry, data={**entry.data, CONF_SERIAL: "U1ABC123"}
+        entry, data={**entry.data, CONF_SERIAL: "U1ABC123"}, unique_id="U1ABC123"
     )
 
 

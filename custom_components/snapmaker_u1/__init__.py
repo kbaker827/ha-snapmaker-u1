@@ -44,6 +44,7 @@ from .const import (
     is_popknomi_entry,
     pause_failed_issue_id,
     printer_device_identifier,
+    printer_moved_issue_id,
     unique_id_prefix,
 )
 from .coordinator import SnapmakerDataUpdateCoordinator
@@ -401,6 +402,10 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 updates["unique_id"] = unique_id
         if entry.minor_version < 3:
             await _async_migrate_runout_sensor_ids(hass, entry)
+        if entry.minor_version < 4:
+            unique_id = _serial_unique_id_for(hass, entry)
+            if unique_id is not None:
+                updates["unique_id"] = unique_id
     hass.config_entries.async_update_entry(entry, **updates)
     _LOGGER.debug(
         "Migrated %s to version %s.%s",
@@ -445,6 +450,31 @@ async def _async_migrate_runout_sensor_ids(
         return {"new_unique_id": new_unique_id}
 
     await er.async_migrate_entries(hass, entry.entry_id, _new_unique_id)
+
+
+def _serial_unique_id_for(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
+    """The serial-number unique ID a printer entry should have (1.4).
+
+    Entries used to be keyed on host and port, so the same printer could be
+    added twice (by hostname and by IP) and a dismissed discovery came back
+    when its address changed. None when the serial isn't known yet (it is
+    learnt at setup), the entry already has it, or another entry holds it.
+    """
+    serial = str(entry.data.get(CONF_SERIAL) or "").strip().upper()
+    if not serial or entry.unique_id == serial:
+        return None
+    if any(
+        other.unique_id == serial
+        for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id
+    ):
+        _LOGGER.warning(
+            "%s and another entry are the same printer (serial %s): remove one",
+            entry.title,
+            serial,
+        )
+        return None
+    return serial
 
 
 def _current_printer_unique_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
@@ -531,13 +561,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
     # Remember the serial number, so discovery can follow the printer to a
-    # new IP address. Saved before the update listener is added: this
-    # mustn't trigger a reload.
+    # new IP address, and key the entry on it (see the 1.4 migration). Saved
+    # before the update listener is added: this mustn't trigger a reload.
     serial = coordinator.data.serial_number if coordinator.data else None
     if serial and entry.data.get(CONF_SERIAL) != serial:
         hass.config_entries.async_update_entry(
             entry, data={**entry.data, CONF_SERIAL: serial}
         )
+    unique_id = _serial_unique_id_for(hass, entry)
+    if unique_id is not None:
+        hass.config_entries.async_update_entry(entry, unique_id=unique_id)
+    # Reachable at its configured address: an old "printer moved" notice is moot
+    ir.async_delete_issue(hass, DOMAIN, printer_moved_issue_id(entry))
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -645,5 +680,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if not is_accessory_entry(entry):
         await async_remove_counters(hass, entry.entry_id)
         ir.async_delete_issue(hass, DOMAIN, pause_failed_issue_id(entry))
+        ir.async_delete_issue(hass, DOMAIN, printer_moved_issue_id(entry))
     if not others:
         await async_remove_lovelace_resource(hass)

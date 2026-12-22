@@ -16,8 +16,8 @@ Home Assistant custom integration for the Snapmaker U1 3D printer (Klipper/Moonr
 
 ## Compatibility
 
-- Minimum Home Assistant version is **2024.1.0**, declared in `hacs.json` — keep it there. hassfest rejects a minimum version in the manifest.
-- Code must keep working on HA 2024.1: use `helpers.schedule_entry_reload` for entry reloads, not `async_schedule_reload` (only exists from HA 2024.2).
+- Minimum Home Assistant version is declared in `hacs.json` — keep it there. hassfest rejects a minimum version in the manifest.
+- The minimum is the Home Assistant version CI tests (the `homeassistant==` pin in `tests/requirements.txt`); `tests/test_manifest.py` enforces that they match. Bump both together, deliberately. Don't add compatibility shims for older releases.
 
 ## Hard rules (learned the hard way — do not regress)
 
@@ -29,6 +29,7 @@ Home Assistant custom integration for the Snapmaker U1 3D printer (Klipper/Moonr
 - `tests/test_platform_setup.py` runs every platform's `async_setup_entry` against a fully featured U1 and reads every entity's state; add new objects to its `OBJECTS`/`STATUS` when adding entities.
 - Integration services do the same through `_run_command` in `__init__.py`: `ValueError` becomes `ServiceValidationError`, anything else `HomeAssistantError`.
 - Printer entity unique IDs and the device identifier use the config entry ID (`unique_id_prefix`, `printer_device_identifier` in `const.py`), never the host: a new IP address must not orphan entities. Entries older than 1.2 are migrated in `async_migrate_entry`.
+- A printer's *config entry* unique ID is its serial number (1.4 migration; learnt at setup if unknown), so the same printer can't be added twice and a dismissed discovery stays dismissed after an IP change. `snapmaker_u1_<host>_<port>` is only a fallback for a printer that reports no serial. A printer with an API key announced at a new address is not followed: it raises the fixable `printer_moved` repair issue (`repairs.py`).
 - Config flows that change a loaded entry save with `_async_update_and_finish`, not `async_update_reload_and_abort`: the entry's update listener already reloads it, and Home Assistant stops allowing the double reload in 2026.12.
 - Set a nozzle temperature with `SET_HEATER_TEMPERATURE HEATER=extruderN`; `T<n>` physically changes tools on the U1.
 

@@ -45,6 +45,18 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.29.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.29.0)
+
+- **Needs Home Assistant 2026.11.2 or later**, the version the tests run
+  against. The old 2024.1 minimum was never tested.
+- Printers are recognised by their **serial number** instead of their address:
+  the same printer can't be added twice (by hostname and by IP), and a
+  dismissed discovery stays dismissed when the printer's IP changes. Existing
+  entries are migrated, and reconfiguring onto a different printer is refused.
+- A printer with an API key that shows up at a new IP address now raises a
+  **repair** you can confirm to move it, instead of only a log line.
+- The manifest names a code owner, the integration type and its logger.
+
 ### [1.28.2](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.28.2)
 
 - Filament runout sensors are named like every other entity (translated, with
@@ -1078,8 +1090,14 @@ a new tab, where you can view and use it.
    printer's IP address: if it changes (DHCP), the entry follows it once
    the new address reports the same serial number. It doesn't when you set
    the printer up by hostname, or with an API key (the key isn't sent to an
-   address just because something announced the serial there): reconfigure
-   the entry instead.
+   address just because something announced the serial there). For a
+   printer with an API key, a **repair** appears under *Settings → System →
+   Repairs* instead: confirm it to move the printer once the new address
+   reports the same serial number and accepts the key, or reconfigure the
+   entry yourself.
+   Printers are recognised by their serial number, so adding the same
+   printer again by hostname or another address says it's already set up,
+   and a discovery you dismissed stays dismissed when its address changes.
 4. For a printer, enter:
    - **IP Address**: the local IP of your printer (e.g. `192.168.1.42`).
      A pasted web address such as `http://192.168.1.42/` or `192.168.1.42:7125`
@@ -1283,7 +1301,8 @@ More examples elsewhere in this README:
   waits 30 s before trying again; a camera added or removed on the printer
   is picked up when the integration reconnects (removing every camera
   goes back to the default `/webcam/` camera)
-- **HA version**: Home Assistant 2024.1+
+- **HA version**: Home Assistant 2026.11.2+ (the version the test suite runs
+  against; older releases aren't tested, so HACS won't offer updates to them)
 - **Icon**: shipped in `custom_components/snapmaker_u1/brand/` (light and dark,
   256 px and 512 px), which Home Assistant 2026.3+ uses automatically. Older
   versions show a generic icon. Source: `docs/images/icon-source.png` (a photo

@@ -64,3 +64,27 @@ def test_manifest_discovers_u1_over_mdns():
             "properties": {"machine_type": "snapmaker u1*"},
         }
     ]
+
+
+def test_hacs_minimum_is_the_home_assistant_version_ci_tests():
+    # The minimum used to be 2024.1 while CI only ever ran the pinned release,
+    # so nothing checked that the declared minimum worked. Bump both together.
+    requirements = os.path.join(REPO_ROOT, "tests", "requirements.txt")
+    with open(requirements, encoding="utf-8") as file:
+        pins = [
+            line.split("#", 1)[0].strip()
+            for line in file
+            if line.startswith("homeassistant==")
+        ]
+
+    assert pins == [f"homeassistant=={_load(HACS_PATH)['homeassistant']}"]
+
+
+def test_manifest_names_an_owner_type_and_logger():
+    manifest = _load(MANIFEST_PATH)
+
+    assert manifest["codeowners"] == ["@kbaker827"]
+    # One config entry per printer (or accessory), each a single device
+    assert manifest["integration_type"] == "device"
+    # The bundled Moonraker client logs under its own namespace
+    assert manifest["loggers"] == ["custom_components.snapmaker_u1.pysnapmaker"]
