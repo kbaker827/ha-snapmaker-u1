@@ -154,6 +154,14 @@ _RE_CHAMBER_FILTER = re.compile(r"^output_pin\s+\S*(filter|breath)\S*$", re.IGNO
 # "[webcam gui]" Moonraker config entry).
 _SCREEN_MIRROR_WEBCAM_TOKENS = ("gui", "screen")
 _VIDEO_EXTENSIONS = (".mp4", ".mkv", ".webm", ".avi")
+# Seconds after a file was added, removed or moved before the free storage
+# is read again; an upload creates several files (G-code, thumbnails, metadata)
+STORAGE_REFRESH_DELAY = 10.0
+# notify_filelist_changed actions that change how much storage is used. Not
+# root_update: on Extended Firmware it answers our own listing requests (#28).
+_STORAGE_CHANGING_ACTIONS = frozenset(
+    {"create_file", "modify_file", "delete_file", "move_file", "delete_dir", "move_dir"}
+)
 # Distinct internal errors logged as warnings before the rest go to debug
 _MAX_LOGGED_ERRORS = 20
 
@@ -351,6 +359,7 @@ class SnapmakerClient:
         self._ws_session_established = False
         self._file_list_fetched_at: float | None = None
         self._file_list_refresh_task: asyncio.Task | None = None
+        self._storage_refresh_task: asyncio.Task | None = None
 
         # Camera URLs – populated by webcam discovery; fall back to defaults.
         # Initialised to None here; set properly after base_url is available.
@@ -615,11 +624,12 @@ class SnapmakerClient:
         self._background_tasks.clear()
         await self._close_own_session()
 
-    def _run_in_background(self, coro: Any) -> None:
+    def _run_in_background(self, coro: Any) -> asyncio.Task[None]:
         """Run a coroutine without waiting for it; async_stop cancels it."""
         task = asyncio.create_task(coro)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        return task
 
     # ------------------------------------------------------------------
     # Dynamic object discovery
@@ -1297,6 +1307,9 @@ class SnapmakerClient:
                 changed = True
             if changed:
                 await self._notify_callbacks()
+            info = params[0] if params and isinstance(params[0], dict) else {}
+            if info.get("action") in _STORAGE_CHANGING_ACTIONS:
+                self._schedule_storage_refresh()
 
         elif method == WS_NOTIFY_ACTIVE_SPOOL_SET:
             info = params[0] if params and isinstance(params[0], dict) else {}
@@ -1949,6 +1962,29 @@ class SnapmakerClient:
             return False
         self._data.available_files = files
         return True
+
+    def _schedule_storage_refresh(self) -> None:
+        """Read the free storage again once a burst of file changes is over.
+
+        It used to be read only at setup, on reconnecting and after a print,
+        so Free Storage stayed wrong for hours after an upload or a delete.
+        One read per burst: changes while it waits are covered by it.
+        """
+        if self._storage_refresh_task and not self._storage_refresh_task.done():
+            return
+
+        async def refresh() -> None:
+            await asyncio.sleep(STORAGE_REFRESH_DELAY)
+            before = (self._data.host.storage_free, self._data.host.storage_total)
+            try:
+                await self._fetch_storage_space()
+            except SnapmakerAuthError as exc:
+                _LOGGER.debug("Could not read the storage space: %s", exc)
+                return
+            if (self._data.host.storage_free, self._data.host.storage_total) != before:
+                await self._notify_callbacks()
+
+        self._storage_refresh_task = self._run_in_background(refresh())
 
     def _schedule_file_list_refresh(self) -> None:
         """Re-fetch the file list once, no sooner than the minimum interval."""

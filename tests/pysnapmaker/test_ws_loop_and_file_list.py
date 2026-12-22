@@ -302,3 +302,73 @@ async def test_bulk_change_echoed_after_the_refetch_is_not_a_loop(offline_client
     await asyncio.sleep(0)
 
     assert offline_client.fetches == 1
+
+
+# --- free storage follows file changes ------------------------------------------------
+
+
+@pytest.fixture
+def storage_client(offline_client, monkeypatch):
+    monkeypatch.setattr(client_module, "STORAGE_REFRESH_DELAY", 0)
+    offline_client.storage_reads = 0
+
+    async def read_storage():
+        offline_client.storage_reads += 1
+        offline_client._data.host.storage_free = 1000 - offline_client.storage_reads
+
+    offline_client._fetch_storage_space = read_storage
+    return offline_client
+
+
+async def test_upload_refreshes_free_storage_once_per_burst(storage_client):
+    """Free Storage was only read at setup, on reconnect and after a print."""
+    seen = []
+    storage_client.register_callback(lambda data: seen.append(data.host.storage_free))
+
+    # One upload: the G-code, its thumbnails and a deleted older copy
+    for message in (
+        _filelist("create_file", "c.gcode"),
+        _filelist("create_file", ".thumbs/c-300x300.png"),
+        _filelist("delete_file", "a.gcode"),
+    ):
+        await storage_client._handle_ws_message(message)
+    await storage_client._storage_refresh_task
+
+    assert storage_client.storage_reads == 1
+    assert seen[-1] == 999
+
+
+async def test_listing_echo_does_not_refresh_free_storage(storage_client):
+    """root_update answers our own listing on Extended Firmware (issue #28)."""
+    storage_client._file_list_fetched_at = time.monotonic()
+    await storage_client._handle_ws_message(_filelist("root_update"))
+    await storage_client._handle_ws_message(_filelist("create_dir", "new"))
+    await asyncio.sleep(0)
+
+    assert storage_client._storage_refresh_task is None
+    assert storage_client.storage_reads == 0
+
+
+async def test_unchanged_free_storage_does_not_notify(storage_client):
+    async def same_storage():
+        storage_client.storage_reads += 1
+
+    storage_client._fetch_storage_space = same_storage
+    seen = []
+    storage_client.register_callback(lambda data: seen.append(True))
+
+    await storage_client._handle_ws_message(_filelist("create_file", "x.png", root="timelapse"))
+    await storage_client._storage_refresh_task
+
+    assert storage_client.storage_reads == 1
+    assert seen == []
+
+
+async def test_stop_cancels_a_pending_storage_refresh(offline_client):
+    await offline_client._handle_ws_message(_filelist("delete_file", "a.gcode"))
+    task = offline_client._storage_refresh_task
+    assert task is not None and not task.done()
+
+    await offline_client.async_stop()
+
+    assert task.cancelled()
