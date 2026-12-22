@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable
+from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
@@ -26,6 +27,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_HOST,
@@ -48,6 +50,7 @@ from .const import (
     unique_id_prefix,
 )
 from .coordinator import SnapmakerDataUpdateCoordinator
+from .helpers import translated_error
 from .maintenance import async_remove_counters
 from .frontend import (
     async_ensure_card_resource,
@@ -102,58 +105,61 @@ SERVICE_DELETE_FILE = "delete_file"
 SERVICE_SAVE_TIMELAPSE = "save_timelapse"
 SERVICE_MOVE_FILE = "move_file"
 SERVICE_PREHEAT = "preheat"
+SERVICE_LIST_FILES = "list_files"
+
+ATTR_CONFIG_ENTRY_ID = "config_entry_id"
+ATTR_DEVICE_ID = "device_id"
+
+# Which printer a service acts on. The UI offers a device picker limited to
+# U1 printers ("device_id"); the config entry picker can't tell a printer from
+# a PopStatus / PopKnomi entry. "config_entry_id" keeps working for existing
+# automations and scripts.
+_PRINTER_TARGET = {
+    vol.Exclusive(ATTR_CONFIG_ENTRY_ID, "printer"): cv.string,
+    vol.Exclusive(ATTR_DEVICE_ID, "printer"): cv.string,
+}
+
+
+def _printer_schema(fields: dict) -> vol.All:
+    """A service schema: the printer (device or config entry) plus fields."""
+    return vol.All(
+        vol.Schema({**_PRINTER_TARGET, **fields}),
+        cv.has_at_least_one_key(ATTR_DEVICE_ID, ATTR_CONFIG_ENTRY_ID),
+    )
+
 
 # Service schemas
-EXECUTE_GCODE_SCHEMA = vol.Schema(
+EXECUTE_GCODE_SCHEMA = _printer_schema({vol.Required("script"): cv.string})
+SET_BED_TEMPERATURE_SCHEMA = _printer_schema(
     {
-        vol.Required("config_entry_id"): cv.string,
-        vol.Required("script"): cv.string,
-    }
-)
-SET_BED_TEMPERATURE_SCHEMA = vol.Schema(
-    {
-        vol.Required("config_entry_id"): cv.string,
         vol.Required("temperature"): vol.All(
             vol.Coerce(float), vol.Range(min=0, max=120)
         ),
     }
 )
-SET_NOZZLE_TEMPERATURE_SCHEMA = vol.Schema(
+SET_NOZZLE_TEMPERATURE_SCHEMA = _printer_schema(
     {
-        vol.Required("config_entry_id"): cv.string,
         vol.Required("temperature"): vol.All(
             vol.Coerce(float), vol.Range(min=0, max=300)
         ),
+        # 0-3 is what the U1 can have; the handler checks the printer's count.
         vol.Optional("extruder_index", default=0): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=3)
         ),
     }
 )
-START_PRINT_SCHEMA = vol.Schema(
+START_PRINT_SCHEMA = _printer_schema({vol.Required("filename"): cv.string})
+EXCLUDE_OBJECT_SCHEMA = _printer_schema({vol.Required("name"): cv.string})
+MOVE_AXIS_SCHEMA = _printer_schema(
     {
-        vol.Required("config_entry_id"): cv.string,
-        vol.Required("filename"): cv.string,
-    }
-)
-EXCLUDE_OBJECT_SCHEMA = vol.Schema(
-    {
-        vol.Required("config_entry_id"): cv.string,
-        vol.Required("name"): cv.string,
-    }
-)
-
-MOVE_AXIS_SCHEMA = vol.Schema(
-    {
-        vol.Required("config_entry_id"): cv.string,
         vol.Required("axis"): vol.All(cv.string, vol.Upper, vol.In(["X", "Y", "Z"])),
         vol.Required("distance"): vol.All(
             vol.Coerce(float), vol.Range(min=-300, max=300), vol.NotIn([0.0])
         ),
     }
 )
-EXTRUDE_SCHEMA = vol.Schema(
+EXTRUDE_SCHEMA = _printer_schema(
     {
-        vol.Required("config_entry_id"): cv.string,
         vol.Required("length"): vol.All(
             vol.Coerce(float), vol.Range(min=-50, max=50), vol.NotIn([0.0])
         ),
@@ -162,28 +168,16 @@ EXTRUDE_SCHEMA = vol.Schema(
         ),
     }
 )
-DELETE_FILE_SCHEMA = vol.Schema(
+DELETE_FILE_SCHEMA = _printer_schema({vol.Required("filename"): cv.string})
+SAVE_TIMELAPSE_SCHEMA = _printer_schema({vol.Optional("filename"): cv.string})
+MOVE_FILE_SCHEMA = _printer_schema(
     {
-        vol.Required("config_entry_id"): cv.string,
-        vol.Required("filename"): cv.string,
-    }
-)
-SAVE_TIMELAPSE_SCHEMA = vol.Schema(
-    {
-        vol.Required("config_entry_id"): cv.string,
-        vol.Optional("filename"): cv.string,
-    }
-)
-MOVE_FILE_SCHEMA = vol.Schema(
-    {
-        vol.Required("config_entry_id"): cv.string,
         vol.Required("filename"): cv.string,
         vol.Required("new_filename"): cv.string,
     }
 )
-PREHEAT_SCHEMA = vol.Schema(
+PREHEAT_SCHEMA = _printer_schema(
     {
-        vol.Required("config_entry_id"): cv.string,
         vol.Optional("nozzle_temperature"): vol.All(
             vol.Coerce(int), vol.Range(min=0, max=300)
         ),
@@ -192,49 +186,108 @@ PREHEAT_SCHEMA = vol.Schema(
         ),
     }
 )
+LIST_FILES_SCHEMA = _printer_schema({})
+
+
+def _printer_entry_id(hass: HomeAssistant, call: ServiceCall) -> str:
+    """The config entry ID of the printer a service call is for."""
+    entry_id = call.data.get(ATTR_CONFIG_ENTRY_ID)
+    if entry_id:
+        return str(entry_id)
+    device_id = str(call.data.get(ATTR_DEVICE_ID) or "")
+    device = dr.async_get(hass).async_get(device_id)
+    if device is not None:
+        for candidate in device.config_entries:
+            entry = hass.config_entries.async_get_entry(candidate)
+            if entry is not None and entry.domain == DOMAIN:
+                return candidate
+    raise translated_error(
+        ServiceValidationError, "device_not_found", device_id=device_id
+    )
 
 
 def _get_client(hass: HomeAssistant, call: ServiceCall):
     """Resolve the SnapmakerClient for a service call."""
-    entry_id = call.data["config_entry_id"]
+    entry_id = _printer_entry_id(hass, call)
     coordinator: SnapmakerDataUpdateCoordinator | None = (
         hass.data.get(DOMAIN, {}).get(entry_id)
     )
     if coordinator is None or coordinator.client is None:
-        raise ServiceValidationError(
-            f"The Snapmaker U1 with config_entry_id '{entry_id}' is not loaded: "
-            "check that it exists and that the printer is on and reachable"
-        )
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if entry is not None and is_accessory_entry(entry):
+            # Picked a PopStatus / PopKnomi: say so, not "not loaded"
+            raise translated_error(
+                ServiceValidationError, "not_a_printer", name=entry.title
+            )
+        raise translated_error(ServiceValidationError, "not_loaded", entry_id=entry_id)
     return coordinator.client
+
+
+def _refuse_while_printing(client, key: str, **placeholders: Any) -> None:
+    """Refuse a service while a print is running or paused."""
+    if client.data.print_stats.state in (STATE_PRINTING, STATE_PAUSED):
+        raise translated_error(ServiceValidationError, key, **placeholders)
 
 
 def _get_idle_client(hass: HomeAssistant, call: ServiceCall):
     """The printer's client, refusing manual moves while a print is running."""
     client = _get_client(hass, call)
-    if client.data.print_stats.state in (STATE_PRINTING, STATE_PAUSED):
-        raise ServiceValidationError(
-            "A print is running: moving the toolhead or the filament now would "
-            "ruin it. Cancel or finish the print first."
-        )
+    _refuse_while_printing(client, "print_running_move")
     return client
 
 
-async def _run_command(command: Awaitable[None]) -> None:
+async def _run_command(command: Awaitable[Any]) -> Any:
     """Await a printer command, reporting failures the way Home Assistant expects.
 
     A bad argument is the caller's mistake (ServiceValidationError); anything
     else -- printer unreachable, request rejected, timeout -- is a
     HomeAssistantError, so the service call fails visibly instead of
-    surfacing a raw aiohttp error.
+    surfacing a raw aiohttp error. Both carry translation keys.
     """
     try:
-        await command
+        return await command
     except ValueError as exc:
-        raise ServiceValidationError(str(exc)) from exc
+        raise translated_error(
+            ServiceValidationError, "invalid_argument", error=str(exc)
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - reported to the caller
         # A timeout's message is empty; name the error instead.
         reason = str(exc) or type(exc).__name__
-        raise HomeAssistantError(f"Snapmaker U1 command failed: {reason}") from exc
+        raise translated_error(HomeAssistantError, "command_failed", error=reason) from exc
+
+
+def _check_extruder_index(client, index: int) -> None:
+    """Refuse a nozzle the connected printer doesn't have.
+
+    The schema allows 0-3 (the most a U1 has); a printer with fewer
+    toolheads reports fewer extruders, and Klipper would only answer with
+    an "unknown heater" error.
+    """
+    count = getattr(client.data, "extruder_count", None)
+    if isinstance(count, int) and count > 0 and index >= count:
+        raise translated_error(
+            ServiceValidationError,
+            "nozzle_out_of_range",
+            index=index,
+            count=count,
+            highest=count - 1,
+        )
+
+
+def _file_entry(item: Any) -> dict[str, Any] | None:
+    """One G-code file for the list_files response (None for junk)."""
+    if not isinstance(item, dict):
+        return None
+    path = item.get("path") or item.get("filename")
+    if not isinstance(path, str) or not path:
+        return None
+    entry: dict[str, Any] = {"path": path}
+    if isinstance(item.get("size"), (int, float)):
+        entry["size"] = item["size"]
+    modified = item.get("modified")
+    if isinstance(modified, (int, float)):
+        entry["modified"] = dt_util.utc_from_timestamp(modified).isoformat()
+    return entry
 
 
 def _register_services(hass: HomeAssistant) -> None:
@@ -250,20 +303,17 @@ def _register_services(hass: HomeAssistant) -> None:
 
     async def handle_set_nozzle_temperature(call: ServiceCall) -> None:
         client = _get_client(hass, call)
+        index = call.data.get("extruder_index", 0)
+        _check_extruder_index(client, index)
         await _run_command(
-            client.set_nozzle_temperature(
-                call.data["temperature"],
-                call.data.get("extruder_index", 0),
-            )
+            client.set_nozzle_temperature(call.data["temperature"], index)
         )
 
     async def handle_start_print(call: ServiceCall) -> None:
         client = _get_client(hass, call)
-        if client.data.print_stats.state in (STATE_PRINTING, STATE_PAUSED):
-            raise ServiceValidationError(
-                "A print is already running. Cancel or finish it before starting "
-                f"{call.data['filename']}."
-            )
+        _refuse_while_printing(
+            client, "print_running_start", filename=call.data["filename"]
+        )
         await _run_command(client.start_print(call.data["filename"]))
 
     hass.services.async_register(
@@ -314,10 +364,7 @@ def _register_services(hass: HomeAssistant) -> None:
         client = _get_client(hass, call)
         filename = call.data.get("filename") or client.data.last_timelapse
         if not filename:
-            raise ServiceValidationError(
-                "The printer has no timelapse video yet: give a file name, or "
-                "record a print with timelapse on"
-            )
+            raise translated_error(ServiceValidationError, "no_timelapse")
         result: dict[str, str] = {}
 
         async def save() -> None:
@@ -342,19 +389,23 @@ def _register_services(hass: HomeAssistant) -> None:
 
     async def handle_preheat(call: ServiceCall) -> None:
         client = _get_client(hass, call)
-        if client.data.print_stats.state in (STATE_PRINTING, STATE_PAUSED):
-            raise ServiceValidationError(
-                "A print is running: preheating would change its temperatures"
-            )
+        _refuse_while_printing(client, "print_running_preheat")
         if not client.data.is_ready:
-            raise ServiceValidationError(
-                "Klipper isn't ready: restart it or clear the error, then preheat"
-            )
+            raise translated_error(ServiceValidationError, "klipper_not_ready_preheat")
         await _run_command(
             client.preheat(
                 call.data.get("nozzle_temperature"), call.data.get("bed_temperature")
             )
         )
+
+    async def handle_list_files(call: ServiceCall) -> ServiceResponse:
+        """The printer's G-code files, newest first, for start_print & co."""
+        client = _get_client(hass, call)
+        items = await _run_command(client.list_files())
+        files = [f for f in map(_file_entry, items or []) if f is not None]
+        # Moonraker sorts newest first already; make sure of it.
+        files.sort(key=lambda f: f.get("modified") or "", reverse=True)
+        return {"files": files}
 
     hass.services.async_register(DOMAIN, SERVICE_MOVE_FILE, handle_move_file, MOVE_FILE_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_PREHEAT, handle_preheat, PREHEAT_SCHEMA)
@@ -364,6 +415,13 @@ def _register_services(hass: HomeAssistant) -> None:
         handle_save_timelapse,
         SAVE_TIMELAPSE_SCHEMA,
         supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_LIST_FILES,
+        handle_list_files,
+        LIST_FILES_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
     )
 
 

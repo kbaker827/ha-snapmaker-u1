@@ -3,10 +3,22 @@ execute_gcode:
   description: >
     Send a raw G-code command or macro to the Snapmaker U1.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer you want to control.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -22,10 +34,22 @@ set_bed_temperature:
   name: Set bed temperature
   description: Set the heated bed target temperature.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -44,10 +68,22 @@ set_nozzle_temperature:
   name: Set nozzle temperature
   description: Set a nozzle (extruder) target temperature.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -76,10 +112,22 @@ start_print:
   name: Start print
   description: Start printing a G-code file already on the printer's storage.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -97,10 +145,22 @@ exclude_object:
     Stop printing one labelled object of the running print (EXCLUDE_OBJECT).
     Needs object labels from the slicer. Can't be undone for this print.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -118,10 +178,22 @@ move_axis:
     Jog the toolhead (X, Y) or the bed (Z) by a distance from where it is now.
     The axis must be homed. Refused while a print is running or paused.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -156,10 +228,22 @@ extrude:
     negative length. The nozzle must be hot. Refused while a print is running
     or paused.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -192,10 +276,22 @@ delete_file:
     Delete a G-code file from the printer. The file of the print that is
     running or paused can't be deleted.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -213,10 +309,22 @@ save_timelapse:
     Copy a timelapse video from the printer to Home Assistant's media folder
     (My media → snapmaker_u1). Returns the saved file's path.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -235,10 +343,22 @@ move_file:
     created if needed. The file of the print that is running or paused can't
     be moved.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -265,10 +385,22 @@ preheat:
     material); the bed to the warmest any loaded filament wants. Refused while
     a print is running or paused.
   fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
     config_entry_id:
       name: Config Entry
-      description: The config entry ID for the printer.
-      required: true
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
       selector:
         config_entry:
           integration: snapmaker_u1
@@ -292,3 +424,30 @@ preheat:
           max: 120
           unit_of_measurement: °C
           mode: box
+
+list_files:
+  name: List files
+  description: >
+    List the G-code files on the printer, newest first, with their size and
+    when they were last changed. Use a path from the response with Start
+    print, Move or rename file, or Delete file.
+  fields:
+    device_id:
+      name: Printer
+      description: The Snapmaker U1 printer.
+      required: false
+      selector:
+        device:
+          filter:
+            - integration: snapmaker_u1
+              model: U1
+    config_entry_id:
+      name: Config Entry
+      description: >
+        The printer's config entry ID, instead of Printer. Kept for existing
+        automations and scripts.
+      required: false
+      advanced: true
+      selector:
+        config_entry:
+          integration: snapmaker_u1

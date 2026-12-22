@@ -10,6 +10,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import is_popstatus_entry
+from .helpers import error_reason, translated_error
 from .popstatus_entity import PopStatusEntity, get_popstatus
 from .pysnapmaker.popstatus import POPSTATUS_LIGHT_MODES, PopStatusClient
 
@@ -66,10 +67,14 @@ class PopStatusLight(PopStatusEntity, LightEntity):
                     max(1, round(kwargs[ATTR_BRIGHTNESS] * 100 / 255))
                 )
         except ConnectionError as exc:
-            raise HomeAssistantError(str(exc)) from exc
+            raise translated_error(
+                HomeAssistantError, "accessory_failed", error=error_reason(exc)
+            ) from exc
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         try:
             await self.popstatus.set_light(False)
         except ConnectionError as exc:
-            raise HomeAssistantError(str(exc)) from exc
+            raise translated_error(
+                HomeAssistantError, "accessory_failed", error=error_reason(exc)
+            ) from exc

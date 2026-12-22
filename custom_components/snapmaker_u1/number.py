@@ -28,7 +28,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, unique_id_prefix
-from .helpers import log_entity_error
+from .helpers import error_reason, log_entity_error, translated_error
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import chamber_label, chamber_object_name
 from .pause_at_layer import PauseAtLayerNumber
@@ -407,15 +407,21 @@ class SnapmakerNumberEntity(SnapmakerBaseEntity, NumberEntity):
             return
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Snapmaker U1 is not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         try:
             await self.entity_description.set_fn(client, value)
         except ValueError as exc:
             # e.g. a chamber heater target below Klipper's min_temp
-            raise ServiceValidationError(str(exc)) from exc
+            raise translated_error(
+                ServiceValidationError, "invalid_argument", error=str(exc)
+            ) from exc
         except Exception as exc:
-            raise HomeAssistantError(
-                f"Could not set {self.entity_description.key} to {value}: {exc}"
+            raise translated_error(
+                HomeAssistantError,
+                "set_value_failed",
+                entity=self.entity_description.key,
+                value=value,
+                error=error_reason(exc),
             ) from exc
 
 

@@ -15,6 +15,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
 
 from .const import DOMAIN, pause_failed_issue_id, unique_id_prefix
+from .helpers import translated_error
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .pysnapmaker.const import STATE_PAUSED, STATE_PRINTING
 from .sensor import SnapmakerBaseEntity
@@ -83,8 +84,8 @@ class PauseAtLayerNumber(SnapmakerBaseEntity, RestoreNumber):
         ):
             current = data.print_stats.current_layer or 0
             if layer <= current:
-                raise ServiceValidationError(
-                    f"The print is already at layer {current}: pick a later layer"
+                raise translated_error(
+                    ServiceValidationError, "print_layer_passed", layer=current
                 )
         self.coordinator.pause_at_layer = layer
         # A new setting answers an earlier "the print did not pause" issue.

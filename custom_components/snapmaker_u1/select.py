@@ -20,6 +20,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, is_popknomi_entry, is_popstatus_entry, unique_id_prefix
+from .helpers import error_reason, translated_error
 from .coordinator import SnapmakerDataUpdateCoordinator
 from .definitions import TOP_COVER_MODES
 from .firmware_controls import FirmwareSelect, firmware_select_descriptions
@@ -135,17 +136,21 @@ class PrintFileSelect(SnapmakerBaseEntity, SelectEntity):
         """Start printing the selected file."""
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Snapmaker U1 is not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         data = self.coordinator.data
         if data and (data.is_printing or data.is_paused):
-            raise ServiceValidationError(
-                "A print is already running. Cancel or finish it before starting "
-                f"{option}."
+            raise translated_error(
+                ServiceValidationError, "print_running_start", filename=option
             )
         try:
             await client.start_print(option)
         except Exception as exc:
-            raise HomeAssistantError(f"Could not start {option}: {exc}") from exc
+            raise translated_error(
+                HomeAssistantError,
+                "start_print_failed",
+                filename=option,
+                error=error_reason(exc),
+            ) from exc
         _LOGGER.info("Started print: %s", option)
 
 
@@ -198,17 +203,20 @@ class ActiveToolSelect(SnapmakerBaseEntity, SelectEntity):
         """Switch to the selected tool."""
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Snapmaker U1 is not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         data = self.coordinator.data
         if data and (data.is_printing or data.is_paused):
             # T<n> is a physical tool change on the U1, even mid-print.
-            raise ServiceValidationError(
-                "Can't change tools while a print is running or paused"
-            )
+            raise translated_error(ServiceValidationError, "print_running_tool_change")
         try:
             await client.set_active_tool(int(option[1:]))  # Strip the "T" prefix
         except Exception as exc:
-            raise HomeAssistantError(f"Could not switch to tool {option}: {exc}") from exc
+            raise translated_error(
+                HomeAssistantError,
+                "tool_change_failed",
+                tool=option,
+                error=error_reason(exc),
+            ) from exc
         self._current_tool = option
         self.async_write_ha_state()
 
@@ -245,12 +253,16 @@ class TopCoverModeSelect(SnapmakerBaseEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         mode = next((m for m, name in TOP_COVER_MODES.items() if name == option), None)
         client = self.coordinator.client
-        if mode is None or client is None:
-            raise ServiceValidationError(f"Cannot set Top Cover mode {option}")
+        if client is None:
+            raise translated_error(HomeAssistantError, "not_connected")
+        if mode is None:
+            raise translated_error(ServiceValidationError, "unknown_option", option=option)
         try:
             await client.set_top_cover_mode(mode)
         except Exception as exc:
-            raise HomeAssistantError(f"Could not set Top Cover mode: {exc}") from exc
+            raise translated_error(
+                HomeAssistantError, "top_cover_failed", error=error_reason(exc)
+            ) from exc
 
 
 class PopStatusLightModeSelect(PopStatusEntity, SelectEntity):
@@ -271,11 +283,13 @@ class PopStatusLightModeSelect(PopStatusEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         mode = next((m for m, name in POPSTATUS_LIGHT_MODES.items() if name == option), None)
         if mode is None:
-            raise ServiceValidationError(f"Unknown PopStatus light mode {option}")
+            raise translated_error(ServiceValidationError, "unknown_option", option=option)
         try:
             await self.popstatus.set_light_mode(mode)
         except ConnectionError as exc:
-            raise HomeAssistantError(str(exc)) from exc
+            raise translated_error(
+                HomeAssistantError, "accessory_failed", error=error_reason(exc)
+            ) from exc
 
 
 class PopKnomiSettingSelect(PopStatusEntity, SelectEntity):
@@ -305,11 +319,13 @@ class PopKnomiSettingSelect(PopStatusEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         value = next((v for v, name in self._choices.items() if name == option), None)
         if value is None:
-            raise ServiceValidationError(f"Unknown option {option}")
+            raise translated_error(ServiceValidationError, "unknown_option", option=option)
         try:
             await self._setter(value)
         except ConnectionError as exc:
-            raise HomeAssistantError(str(exc)) from exc
+            raise translated_error(
+                HomeAssistantError, "accessory_failed", error=error_reason(exc)
+            ) from exc
 
 
 class ExcludeObjectSelect(SnapmakerBaseEntity, SelectEntity):
@@ -350,11 +366,17 @@ class ExcludeObjectSelect(SnapmakerBaseEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Printer not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         try:
             await client.exclude_object(option)
         except ValueError as exc:
-            raise ServiceValidationError(str(exc)) from exc
+            raise translated_error(
+                ServiceValidationError, "invalid_argument", error=str(exc)
+            ) from exc
+        except Exception as exc:  # noqa: BLE001 - reported to the caller
+            raise translated_error(
+                HomeAssistantError, "command_failed", error=error_reason(exc)
+            ) from exc
 
 
 class BedMeshProfileSelect(SnapmakerBaseEntity, SelectEntity):
@@ -398,10 +420,17 @@ class BedMeshProfileSelect(SnapmakerBaseEntity, SelectEntity):
     async def async_select_option(self, option: str) -> None:
         client = self.coordinator.client
         if client is None:
-            raise HomeAssistantError("Snapmaker U1 is not connected")
+            raise translated_error(HomeAssistantError, "not_connected")
         try:
             await client.load_bed_mesh(option)
         except ValueError as exc:
-            raise ServiceValidationError(str(exc)) from exc
+            raise translated_error(
+                ServiceValidationError, "invalid_argument", error=str(exc)
+            ) from exc
         except Exception as exc:  # noqa: BLE001 - reported to the caller
-            raise HomeAssistantError(f"Could not load bed mesh {option}: {exc}") from exc
+            raise translated_error(
+                HomeAssistantError,
+                "bed_mesh_failed",
+                profile=option,
+                error=error_reason(exc),
+            ) from exc

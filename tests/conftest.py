@@ -47,3 +47,36 @@ def shared_session():
     finally:
         for p in patches:
             p.stop()
+
+
+STRINGS_PATH = os.path.join(INTEGRATION_DIR, "strings.json")
+
+
+def render_exception_message(domain, key, placeholders=None):
+    """English message for a translated error, from strings.json.
+
+    Stands in for Home Assistant's translation cache, which needs a running
+    hass. A key missing from the "exceptions" section, or a placeholder the
+    message uses but the error doesn't give, fails the test.
+    """
+    import json
+
+    assert domain == "snapmaker_u1", domain
+    with open(STRINGS_PATH, encoding="utf-8") as file:
+        messages = json.load(file)["exceptions"]
+    return messages[key]["message"].format(**(placeholders or {}))
+
+
+@pytest.fixture(autouse=True)
+def translated_errors():
+    """Let str() of the integration's translated errors work in tests."""
+    if importlib.util.find_spec("homeassistant") is None:
+        yield
+        return
+    from homeassistant import exceptions
+
+    with patch.dict(
+        exceptions._function_cache,
+        {"async_get_exception_message": render_exception_message},
+    ):
+        yield

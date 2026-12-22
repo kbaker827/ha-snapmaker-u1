@@ -45,6 +45,16 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.30.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.30.0)
+
+- New **List files** service returns the printer's G-code files, to feed
+  Start print, Move or rename file and Delete file.
+- Services take a **Printer** device picker that only lists U1 printers (the
+  old config entry picker also offered PopStatus and PopKnomi entries).
+  `config_entry_id` keeps working.
+- **Set nozzle temperature** refuses a nozzle the printer doesn't have.
+- Error messages from services and controls can now be translated.
+
 ### [1.29.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.29.0)
 
 - **Needs Home Assistant 2026.11.2 or later**, the version the tests run
@@ -413,11 +423,16 @@ refused while a print runs or is paused.
 | `snapmaker_u1.move_file` | Move or rename a G-code file on the printer (not the one being printed) |
 | `snapmaker_u1.delete_file` | Delete a G-code file from the printer (not the one being printed) |
 | `snapmaker_u1.save_timelapse` | Copy a timelapse video (the newest by default) to the media folder, under My media → snapmaker_u1. Returns the saved path |
+| `snapmaker_u1.list_files` | List the G-code files on the printer (newest first, with size and last change), to pick a name for `start_print`, `move_file` or `delete_file`. Returns a response ([example](#list-files)) |
 | `snapmaker_u1.extrude` | Push out (positive length) or pull back (negative) up to 50 mm of filament on the active tool, at 1–20 mm/s. The nozzle must be hot. Refused during a print |
 
-All services take the printer's `config_entry_id`. A service the printer can't
-carry out (off, Klipper not ready, command refused) fails with the printer's
-reason. The services exist even when no printer has loaded (for example, it
+All services take the printer as `device_id`: the **Printer** picker in the
+action editor, which only offers Snapmaker U1 printers (not PopStatus or
+PopKnomi entries). `config_entry_id` still works, so existing automations and
+scripts don't need changing; it's under *Show advanced settings* in the editor.
+Give one or the other. A service the printer can't carry out (off, Klipper not
+ready, command refused) fails with the printer's reason.
+`set_nozzle_temperature` refuses an `extruder_index` the printer doesn't have. The services exist even when no printer has loaded (for example, it
 was off when Home Assistant started): a call then fails with a "not loaded"
 error instead of "action not found". Commands that take a while, such as homing or a long macro, are given up
 to 10 minutes to finish.
@@ -1050,8 +1065,32 @@ in Home Assistant's backups:
 ```yaml
       - service: snapmaker_u1.save_timelapse
         data:
-          config_entry_id: <your printer's config entry ID>
+          device_id: <your printer's device ID>
 ```
+
+### List files
+
+`snapmaker_u1.list_files` returns the printer's G-code files, newest first:
+
+```yaml
+action: snapmaker_u1.list_files
+data:
+  device_id: <your printer's device ID>
+response_variable: printer_files
+```
+
+```yaml
+files:
+  - path: .udisk/benchy.gcode
+    size: 1843921
+    modified: "2026-12-19T18:02:11+00:00"
+  - path: cube.gcode
+    size: 512334
+    modified: "2026-12-02T09:41:00+00:00"
+```
+
+Use a `path` with `start_print`, `move_file` or `delete_file`, for example
+`filename: "{{ printer_files.files[0].path }}"` to start the newest file.
 
 ### Remote screen
 
