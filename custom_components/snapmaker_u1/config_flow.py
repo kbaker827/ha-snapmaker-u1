@@ -384,13 +384,29 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         host = self._discovered[CONF_HOST]
         if user_input is not None:
             api_key = user_input.get(CONF_API_KEY, "").strip() or None
+            session = async_get_clientsession(self.hass)
             result = await SnapmakerClient.async_check_connection(
-                host, DEFAULT_PORT, api_key, session=async_get_clientsession(self.hass)
+                host, DEFAULT_PORT, api_key, session=session
             )
             if result == CONNECTION_OK:
                 data = {CONF_HOST: host, CONF_PORT: DEFAULT_PORT, CONF_API_KEY: api_key}
-                if self._discovered[CONF_SERIAL]:
-                    data[CONF_SERIAL] = self._discovered[CONF_SERIAL]
+                serial = self._discovered[CONF_SERIAL]
+                if not serial:
+                    # Announced without its serial, so the flow is keyed on
+                    # the address: a printer already set up by hostname (or
+                    # another address) wasn't recognised. Ask the printer, as
+                    # the manual step does, before adding it a second time.
+                    serial = await SnapmakerClient.async_read_serial(
+                        host, DEFAULT_PORT, session=session, api_key=api_key
+                    )
+                    if serial:
+                        await self.async_set_unique_id(
+                            _serial_unique_id(serial), raise_on_progress=False
+                        )
+                        self._abort_if_unique_id_configured()
+                        self._async_abort_entries_match({CONF_SERIAL: serial})
+                if serial:
+                    data[CONF_SERIAL] = serial
                 return self.async_create_entry(title=f"Snapmaker U1 ({host})", data=data)
             errors["base"] = _connection_error(result)
 
