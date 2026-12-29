@@ -294,7 +294,7 @@ refused while a print runs or is paused.
 ### Services
 | Service | Description |
 |---|---|
-| `snapmaker_u1.execute_gcode` | Send any G-code command or macro |
+| `snapmaker_u1.execute_gcode` | Send any G-code command or macro (admin users only) |
 | `snapmaker_u1.set_bed_temperature` | Set heated-bed target (°C) |
 | `snapmaker_u1.set_nozzle_temperature` | Set a nozzle target (°C) by extruder index, without changing the active tool |
 | `snapmaker_u1.start_print` | Start a file that is already on the printer (refused while a print is running or paused) |
