@@ -18,6 +18,9 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 
 from .const import (
@@ -54,13 +57,16 @@ from .pysnapmaker.popstatus import PopStatusClient
 
 _LOGGER = logging.getLogger(__name__)
 
+# Masks the Moonraker API key while it is typed and in the reconfigure form.
+_API_KEY_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+
 _STEP_USER_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_HOST): str,
         vol.Optional(CONF_PORT, default=DEFAULT_PORT): vol.All(
             vol.Coerce(int), vol.Range(min=1, max=65535)
         ),
-        vol.Optional(CONF_API_KEY, default=""): str,
+        vol.Optional(CONF_API_KEY, default=""): _API_KEY_SELECTOR,
     }
 )
 
@@ -412,7 +418,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="zeroconf_confirm",
-            data_schema=vol.Schema({vol.Optional(CONF_API_KEY, default=""): str}),
+            data_schema=vol.Schema({vol.Optional(CONF_API_KEY, default=""): _API_KEY_SELECTOR}),
             errors=errors,
             description_placeholders={"name": self._discovered["name"], "host": host},
         )
@@ -550,7 +556,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=65535)),
                 vol.Optional(
                     CONF_API_KEY, default=current_data.get(CONF_API_KEY) or ""
-                ): str,
+                ): _API_KEY_SELECTOR,
             }
         )
 
@@ -608,7 +614,7 @@ class SnapmakerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=vol.Schema({vol.Optional(CONF_API_KEY, default=""): str}),
+            data_schema=vol.Schema({vol.Optional(CONF_API_KEY, default=""): _API_KEY_SELECTOR}),
             errors=errors,
             description_placeholders={"host": host},
         )

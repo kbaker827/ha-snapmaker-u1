@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import dataclasses
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
-from homeassistant.components.diagnostics import REDACTED, async_redact_data
+from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
@@ -24,26 +23,10 @@ from .const import (
     is_accessory_entry,
 )
 from .coordinator import SnapmakerDataUpdateCoordinator
+from .pysnapmaker.redact import redact_url as _redact_url
 
 # The serial number is redacted too: diagnostics often end up in public issues
 _REDACT = {CONF_API_KEY, CONF_SERIAL}
-
-
-def _redact_url(url: Any) -> Any:
-    """A URL without the user name and password some webcam URLs carry."""
-    if not isinstance(url, str) or "@" not in url:
-        return url
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return REDACTED
-    if not (parts.username or parts.password):
-        return url
-    host = parts.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    netloc = f"{REDACTED}@{host}" + (f":{parts.port}" if parts.port else "")
-    return urlunsplit(parts._replace(netloc=netloc))
 
 
 def _redact_webcam(info: Any) -> Any:

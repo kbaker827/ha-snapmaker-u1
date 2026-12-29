@@ -92,6 +92,9 @@ async def test_services_exist_before_any_printer_loads():
 async def test_service_for_a_printer_that_is_not_loaded():
     hass = MagicMock()
     hass.data = {}
+    # execute_gcode is an admin service: the mock calls come from an admin
+    hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
+    hass.async_run_hass_job.side_effect = lambda job, *args: job.target(*args)
     integration._register_services(hass)
     handler = {c.args[1]: c.args[2] for c in hass.services.async_register.call_args_list}
 

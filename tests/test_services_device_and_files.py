@@ -37,6 +37,9 @@ STRINGS = json.loads((INTEGRATION / "strings.json").read_text())
 def _hass(client=None, entries=None, devices=None):
     hass = MagicMock()
     hass.data = {DOMAIN: {"entry1": MagicMock(client=client)}} if client else {}
+    # execute_gcode is an admin service: the mock calls come from an admin
+    hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
+    hass.async_run_hass_job.side_effect = lambda job, *args: job.target(*args)
     entries = entries or {}
     hass.config_entries.async_get_entry.side_effect = entries.get
     registry = MagicMock()

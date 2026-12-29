@@ -17,6 +17,9 @@ def services():
     client = MagicMock()
     hass = MagicMock()
     hass.data = {DOMAIN: {"entry1": MagicMock(client=client)}}
+    # execute_gcode is an admin service: the mock calls come from an admin
+    hass.auth.async_get_user = AsyncMock(return_value=MagicMock(is_admin=True))
+    hass.async_run_hass_job.side_effect = lambda job, *args: job.target(*args)
     integration._register_services(hass)
     handlers = {
         call.args[1]: call.args[2] for call in hass.services.async_register.call_args_list

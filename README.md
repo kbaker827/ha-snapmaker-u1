@@ -47,6 +47,15 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.31.1](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.31.1)
+
+- The API key is masked while it is typed and in the reconfigure form.
+- Credentials in webcam URLs are removed from the camera's attributes and
+  from the log.
+- **Execute G-code** is limited to admin users. Automations keep working.
+- A temperature unit set on a single entity is no longer reset on restart.
+- Hardening of the dashboard card's buttons.
+
 ### [1.31.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.31.0)
 
 - New **List print history** service returns the printer's recent print jobs,
@@ -218,7 +227,8 @@ with `snapmaker_u1.start_print`.
   runs at the printer's ~5 frames a second.
 - The live view proxies the printer's MJPEG stream directly.
 - The URLs in use are shown as `snapshot_url` / `stream_url` attributes on
-  the camera entity.
+  the camera entity. A user name and password in a webcam URL are replaced
+  with `**REDACTED**` there and in the log.
 
 On a Home Assistant **Picture Entity** card, `camera_view` defaults to `auto`,
 which only refreshes a snapshot once every 10 seconds. Set `camera_view: live`
@@ -293,7 +303,7 @@ refused while a print runs or is paused.
 ### Services
 | Service | Description |
 |---|---|
-| `snapmaker_u1.execute_gcode` | Send any G-code command or macro |
+| `snapmaker_u1.execute_gcode` | Send any G-code command or macro (admin users only) |
 | `snapmaker_u1.set_bed_temperature` | Set heated-bed target (°C) |
 | `snapmaker_u1.set_nozzle_temperature` | Set a nozzle target (°C) by extruder index, without changing the active tool |
 | `snapmaker_u1.start_print` | Start a file that is already on the printer (refused while a print is running or paused) |
@@ -1128,7 +1138,9 @@ printer or accessory.
   every printer temperature (sensors, setpoints, the dashboard card and its
   presets). It defaults to **°C**, the usual unit for 3D printing, even if
   Home Assistant itself is set to °F. Choose °F, or *Home Assistant default*
-  to follow your system setting.
+  to follow your system setting. The option is applied when you change it
+  (and to new entities); a unit you set on a single entity in its own
+  settings is kept.
 
 ---
 

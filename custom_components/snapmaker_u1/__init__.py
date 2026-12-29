@@ -26,6 +26,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -366,8 +367,10 @@ def _register_services(hass: HomeAssistant) -> None:
         )
         await _run_command(client.start_print(call.data["filename"]))
 
-    hass.services.async_register(
-        DOMAIN, SERVICE_EXECUTE_GCODE, handle_execute_gcode, EXECUTE_GCODE_SCHEMA
+    # Raw G-code can restart the printer or rewrite its saved configuration:
+    # admin users only (automations without a user context still work)
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_EXECUTE_GCODE, handle_execute_gcode, EXECUTE_GCODE_SCHEMA
     )
     hass.services.async_register(
         DOMAIN,
@@ -714,13 +717,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+# Entity registry options key (under this integration's domain) recording the
+# unit this integration last set on an entity, so a unit the user picked in the
+# entity's own settings can be told apart from ours and is left alone.
+_APPLIED_UNIT = "applied_temperature_unit"
+
+
 def _apply_temperature_unit(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Show every printer temperature in the unit chosen in the options.
+    """Show printer temperatures in the unit chosen in the options.
 
     Home Assistant converts temperatures to its own unit system (°F on US
     installs). Setting the unit in the entity registry options overrides that
     per entity, for sensors and number setpoints alike. "Home Assistant
     default" removes the override again.
+
+    The option is only applied to an entity that has none yet and when the
+    option itself changes. An entity whose unit no longer matches the one this
+    integration set has been changed by the user in its entity settings, and
+    keeps that unit across restarts, reloads and option changes.
     """
     choice = entry.options.get(CONF_TEMPERATURE_UNIT, DEFAULT_TEMPERATURE_UNIT)
     unit = {
@@ -735,17 +749,38 @@ def _apply_temperature_unit(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if device_class != "temperature":
             continue
         options = dict(reg_entry.options.get(reg_entry.domain, {}))
-        if unit is None:
-            if "unit_of_measurement" not in options:
-                continue
-            options.pop("unit_of_measurement")
-        elif options.get("unit_of_measurement") == unit:
+        current = options.get("unit_of_measurement")
+        ours = dict(reg_entry.options.get(DOMAIN, {}))
+
+        if _APPLIED_UNIT not in ours:
+            # First time this integration sees the entity (new, or created by
+            # 1.31.0 or older, which set the unit on every start). Give it the
+            # chosen unit only if it has none; a unit already there is
+            # treated as the user's if it differs from the option.
+            if current is None and unit is not None:
+                options["unit_of_measurement"] = unit
+                registry.async_update_entity_options(
+                    reg_entry.entity_id, reg_entry.domain, options
+                )
+            ours[_APPLIED_UNIT] = unit
+            registry.async_update_entity_options(reg_entry.entity_id, DOMAIN, ours)
             continue
-        else:
-            options["unit_of_measurement"] = unit
-        registry.async_update_entity_options(
-            reg_entry.entity_id, reg_entry.domain, options
-        )
+
+        applied = ours[_APPLIED_UNIT]
+        if applied == unit:
+            continue  # option unchanged since it was last applied
+        if current == applied:
+            # Still on the unit this integration set: follow the new option
+            if unit is None:
+                options.pop("unit_of_measurement", None)
+            else:
+                options["unit_of_measurement"] = unit
+            registry.async_update_entity_options(
+                reg_entry.entity_id, reg_entry.domain, options
+            )
+        # Changed by the user otherwise: keep their unit, remember the option
+        ours[_APPLIED_UNIT] = unit
+        registry.async_update_entity_options(reg_entry.entity_id, DOMAIN, ours)
 
 
 async def _async_setup_popstatus(hass: HomeAssistant, entry: ConfigEntry) -> bool:

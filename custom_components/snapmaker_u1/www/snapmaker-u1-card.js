@@ -854,7 +854,7 @@ class SnapmakerU1Card extends HTMLElement {
           ? "Not connected to printer"
           : "";
     const chip = (action, attrs, label, icon, active, disabled) => `
-      <button class="preset ${active ? "active" : ""}" data-action="${action}" ${attrs} ${disabled ? "disabled" : ""}>
+      <button class="preset ${active ? "active" : ""}" data-action="${esc(action)}" ${attrs} ${disabled ? "disabled" : ""}>
         <ha-icon icon="${icon}"></ha-icon><span class="preset-temp">${label}</span>
       </button>`;
     return `
@@ -900,7 +900,7 @@ class SnapmakerU1Card extends HTMLElement {
   _control(action, icon, label, variant = "", confirm = false, disabled = false) {
     const armed = this._armed?.action === action;
     return `
-      <button class="control ${variant} ${armed ? "armed" : ""}" data-action="${action}"
+      <button class="control ${variant} ${armed ? "armed" : ""}" data-action="${esc(action)}"
         ${confirm ? 'data-confirm="1"' : ""} ${disabled ? "disabled" : ""}>
         <ha-icon icon="${armed ? "mdi:alert" : icon}"></ha-icon>
         <span>${armed ? "Tap again" : label}</span>
