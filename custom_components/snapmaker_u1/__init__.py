@@ -26,6 +26,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
@@ -366,8 +367,10 @@ def _register_services(hass: HomeAssistant) -> None:
         )
         await _run_command(client.start_print(call.data["filename"]))
 
-    hass.services.async_register(
-        DOMAIN, SERVICE_EXECUTE_GCODE, handle_execute_gcode, EXECUTE_GCODE_SCHEMA
+    # Raw G-code can restart the printer or rewrite its saved configuration:
+    # admin users only (automations without a user context still work)
+    async_register_admin_service(
+        hass, DOMAIN, SERVICE_EXECUTE_GCODE, handle_execute_gcode, EXECUTE_GCODE_SCHEMA
     )
     hass.services.async_register(
         DOMAIN,

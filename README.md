@@ -1129,7 +1129,9 @@ printer or accessory.
   every printer temperature (sensors, setpoints, the dashboard card and its
   presets). It defaults to **°C**, the usual unit for 3D printing, even if
   Home Assistant itself is set to °F. Choose °F, or *Home Assistant default*
-  to follow your system setting.
+  to follow your system setting. The option is applied when you change it
+  (and to new entities); a unit you set on a single entity in its own
+  settings is kept.
 
 ---
 
