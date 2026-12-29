@@ -47,6 +47,15 @@ The latest releases in brief. Each heading links to the full release notes,
 and [all releases](https://github.com/kbaker827/ha-snapmaker-u1/releases) are
 on GitHub.
 
+### [1.31.1](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.31.1)
+
+- The API key is masked while it is typed and in the reconfigure form.
+- Credentials in webcam URLs are removed from the camera's attributes and
+  from the log.
+- **Execute G-code** is limited to admin users. Automations keep working.
+- A temperature unit set on a single entity is no longer reset on restart.
+- Hardening of the dashboard card's buttons.
+
 ### [1.31.0](https://github.com/kbaker827/ha-snapmaker-u1/releases/tag/v1.31.0)
 
 - New **List print history** service returns the printer's recent print jobs,
