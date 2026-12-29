@@ -82,6 +82,7 @@ from .firmware import FirmwareUpdateInfo, parse_upgrade_check
 from . import snapmaker_status as sm
 from . import extras_status as ex
 from .preheat import plan_preheat
+from .redact import redact_url, redact_urls
 from .thumbnails import pick_thumbnail
 from .models import (
     ChamberDeviceData,
@@ -864,11 +865,19 @@ class SnapmakerClient:
             await self._discover_rtsp()
             _LOGGER.debug(
                 "Discovered webcams: %s (remote screen: %s)",
-                [(w.name, w.snapshot_url, w.stream_url, w.rtsp_url) for w in self._webcams],
-                self._screen_url,
+                [
+                    (
+                        w.name,
+                        redact_url(w.snapshot_url),
+                        redact_url(w.stream_url),
+                        redact_url(w.rtsp_url),
+                    )
+                    for w in self._webcams
+                ],
+                redact_url(self._screen_url),
             )
         except Exception as exc:
-            _LOGGER.debug("Could not discover webcams: %s", exc)
+            _LOGGER.debug("Could not discover webcams: %s", redact_urls(str(exc)))
 
     async def _discover_rtsp(self) -> None:
         """Find the Extended Firmware's RTSP streams (off by default).

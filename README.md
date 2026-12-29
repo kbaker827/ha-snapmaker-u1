@@ -218,7 +218,8 @@ with `snapmaker_u1.start_print`.
   runs at the printer's ~5 frames a second.
 - The live view proxies the printer's MJPEG stream directly.
 - The URLs in use are shown as `snapshot_url` / `stream_url` attributes on
-  the camera entity.
+  the camera entity. A user name and password in a webcam URL are replaced
+  with `**REDACTED**` there and in the log.
 
 On a Home Assistant **Picture Entity** card, `camera_view` defaults to `auto`,
 which only refreshes a snapshot once every 10 seconds. Set `camera_view: live`

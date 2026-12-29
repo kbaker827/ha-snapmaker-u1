@@ -33,6 +33,7 @@ from .pysnapmaker.const import (
     CAMERA_STREAM_PATH,
 )
 from .pysnapmaker.models import Webcam
+from .pysnapmaker.redact import redact_url, redact_urls
 from .coordinator import SnapmakerDataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -189,12 +190,14 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
     def extra_state_attributes(self) -> dict[str, str]:
         if self._client is None:
             return {}
+        # Every user can read state attributes and the recorder stores them:
+        # strip the credentials some webcam URLs carry
         attrs = {
-            "snapshot_url": self._snapshot_url,
-            "stream_url": self._stream_url,
+            "snapshot_url": redact_url(self._snapshot_url),
+            "stream_url": redact_url(self._stream_url),
         }
         if self._webcam.rtsp_url:
-            attrs["rtsp_url"] = self._webcam.rtsp_url
+            attrs["rtsp_url"] = redact_url(self._webcam.rtsp_url)
         return attrs
 
     @property
@@ -436,10 +439,12 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
                 else:
                     image = await self._fetch_stream_frame(session, url)
             except (_CameraFetchError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                errors.append(f"{url}: {str(exc) or type(exc).__name__}")
+                errors.append(
+                    redact_urls(f"{url}: {str(exc) or type(exc).__name__}")
+                )
                 continue
             if source != self._working_source:
-                _LOGGER.info("Snapmaker U1 webcam image source: %s", url)
+                _LOGGER.info("Snapmaker U1 webcam image source: %s", redact_url(url))
                 self._working_source = source
             self._warned_unavailable = False
             return image
@@ -483,14 +488,18 @@ class SnapmakerCamera(CoordinatorEntity[SnapmakerDataUpdateCoordinator], Camera)
                 ),
             )
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            _LOGGER.debug("MJPEG stream %s unavailable: %s", stream_url, exc)
+            _LOGGER.debug(
+                "MJPEG stream %s unavailable: %s",
+                redact_url(stream_url),
+                redact_urls(str(exc)),
+            )
             return await self._stills_stream(request)
         try:
             content_type = resp.headers.get(aiohttp.hdrs.CONTENT_TYPE, "")
             if resp.status != 200 or not content_type.startswith("multipart/"):
                 _LOGGER.debug(
                     "MJPEG stream %s returned HTTP %d (%s); using snapshots",
-                    stream_url,
+                    redact_url(stream_url),
                     resp.status,
                     content_type,
                 )
